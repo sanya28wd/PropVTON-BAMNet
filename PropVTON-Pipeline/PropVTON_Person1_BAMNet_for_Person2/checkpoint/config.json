@@ -1,0 +1,19 @@
+{
+  "run_name": "bamnet_hpc_final_20261128_01",
+  "epochs": 20,
+  "batch_size": 8,
+  "lr": 0.0003,
+  "encoder_lr": 0.0001,
+  "lambda_boundary": 0.0,
+  "lambda_leak": 0.0,
+  "num_workers": 7,
+  "no_sleeve_aware": false,
+  "max_steps": 0,
+  "input_source": "official_schp_lip_dwpose",
+  "pose_min_raw_score": 0.2,
+  "protected_hand_parts": [
+    3,
+    4
+  ],
+  "sleeve_file": "configs/garment_sleeves_official.json"
+}

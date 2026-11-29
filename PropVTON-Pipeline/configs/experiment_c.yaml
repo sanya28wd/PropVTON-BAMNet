@@ -1,0 +1,34 @@
+# Experiment C: CatVTON + BAM-Net M* + PGS (frozen ViTPose + 7 SIPS ratios).
+# Spec-compliant SIPS from the DL project report §III-B (Table III),
+# keyed to COCO-17 (ViTPose checkpoint verified COCO-17, 17 keypoints).
+defaults: experiment.yaml
+experiment: C
+mask_source: bamnet
+pgs:
+  enabled: true
+  rho: 0.01
+  correction_strength: 0.01
+  beta: 0.1
+  # Report §III-D: corrections at forward iterations 10,15,20,25,30,35
+  # counted 1-based over 50 → 0-based denoise indices 9,14,19,24,29,34.
+  forward_iteration_indices: [9, 14, 19, 24, 29, 34]
+  correction_mask: editable_person
+  # ViTPose soft-argmax confidence calibration: real VITON-HD persons give
+  # body-joint confidences ~0.04-0.28 (hips lowest, 0.04-0.12). The report's
+  # τ=0.5 applies to DWPose raw scores; for ViTPose soft-argmax probabilities
+  # the threshold is calibrated so all 7 ratios are valid on the four test
+  # persons (verified: all 7 valid at 0.03; 0.02 gives margin).
+  min_confidence: 0.02
+  epsilon: 1.0e-8
+  vitpose:
+    backend: standalone
+    checkpoint: checkpoints/ViTPose/vitpose_small.pth
+    input_size: [192, 256]
+    frozen: true
+  sips:
+    # Seven ratios fixed by the report (§III-B): r1 shoulder-width, r2
+    # hip-width, r3/r4 upper arms, r5/r6 forearms (all / torso height T =
+    # ||mid_shoulder - mid_hip||), r7 = r1/r2. Implemented in
+    # pgs/sips_spec.py against COCO-17 indices 5,6,7,8,9,10,11,12.
+    definitions: spec_iii_b
+    min_confidence: 0.02

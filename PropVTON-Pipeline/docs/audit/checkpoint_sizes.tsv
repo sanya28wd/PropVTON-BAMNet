@@ -1,0 +1,11 @@
+checkpoints/CatVTON/DensePose/model_final_162be9.pkl	255757821
+checkpoints/CatVTON/SCHP/exp-schp-201908261155-lip.pth	267449349
+checkpoints/CatVTON/SCHP/exp-schp-201908301523-atr.pth	267445237
+checkpoints/CatVTON/mix-48k-1024/attention/model.safetensors	198303368
+checkpoints/SD15-inpainting/safety_checker/pytorch_model.bin	1216061799
+checkpoints/SD15-inpainting/text_encoder/pytorch_model.bin	492305335
+checkpoints/SD15-inpainting/unet/diffusion_pytorch_model.bin	3438412325
+checkpoints/SD15-inpainting/vae/diffusion_pytorch_model.bin	334707217
+checkpoints/ViTPose/vitpose_small.pth	97217470
+checkpoints/sd-vae-ft-mse/diffusion_pytorch_model.bin	334707217
+checkpoints/sd-vae-ft-mse/diffusion_pytorch_model.safetensors	334643276

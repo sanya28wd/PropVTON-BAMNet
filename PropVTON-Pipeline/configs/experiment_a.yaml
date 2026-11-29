@@ -1,0 +1,6 @@
+# Experiment A: original CatVTON + AutoMasker M0. PGS off.
+defaults: experiment.yaml
+experiment: A
+mask_source: automasker
+pgs:
+  enabled: false

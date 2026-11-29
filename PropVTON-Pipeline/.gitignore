@@ -1,0 +1,64 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Model checkpoints and downloaded weights
+
+*.ckpt
+*.safetensors
+*.pth
+*.pt
+*.onnx
+*.pkl
+checkpoints/
+weights/
+pretrained/
+third_party/*/checkpoints/
+third_party/*/weights/
+third_party/*/pretrained/
+
+# Datasets and generated assets
+datasets/**
+!datasets/README.md
+!datasets/config.example.yaml
+outputs/**
+!outputs/.gitkeep
+data/
+results/
+
+# Experiment / editor noise
+*.log
+.DS_Store
+.idea/
+.vscode/
+wandb/
+mlruns/
+
+
+# PropVTON shared handoff (keep locally, don't commit)
+deliverables/PropVTON_Shared_Handoff/
+deliverables/PropVTON_Shared_Handoff.zip
+
+# Local handover package (large; share separately, don't commit)
+PropVTON_Project_Handover.zip
+
+# Derived preprocessing artifacts (skeleton / DWPose renders; large, regenerable)
+# These are NOT required to run A/B/C and are shared separately with the dataset.
+train/
+test/
+
+# Duplicate exported BAM-Net masks (canonical copies live under data/derived,
+# which is already ignored; the Person 1 code/ + checkpoint config are kept)
+PropVTON_Person1_BAMNet_for_Person2/bamnet_M/

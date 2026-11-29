@@ -1,0 +1,103 @@
+# PropVTON shared experiment defaults (Person 2).
+# Every runtime-critical setting is EXPLICIT and matches what
+# inference/run_experiment.py + CatVTONPipeline actually use (verified by tracing
+# the call; see docs/audit/PERSON2_AUDIT.md §4). CLI flags override; nothing is
+# left as "proposal-only". `development` is a SEPARATE smoke-test profile and
+# does NOT affect experiment evaluation unless explicitly selected.
+#
+# CatVTON source: catvtoncode/Comfyui-CatVTON (ComfyUI port; canonical upstream
+# Zheng-Chong/CatVTON; see .gitmodules + docs/CATVTON_BASELINE.md).
+
+resolution:
+  height: 1024
+  width: 768
+seed: 42
+batch_size: 1
+
+runtime:
+  device: auto        # mps | cuda | cpu | auto. auto prefers MPS>CUDA>CPU. NOTE: on this 16GB
+                      # Apple M5 host CPU fp32 is recommended; MPS OOMs at 1024x768. PropVTON
+                      # runner defaults to cpu; pass --device. PYTORCH_ENABLE_MPS_FALLBACK=1 on MPS.
+  precision: fp32     # fp32 | fp16 | bf16. We run fp32. CPU requires fp32.
+  dataloader_workers: 0
+  gradient_accumulation_steps: 1
+
+development:
+  # explicit smoke-test profile only; NOT used for evaluation unless selected
+  enabled: false
+  resolution: {height: 512, width: 384}
+  num_inference_steps: 5
+  pgs_forward_iteration_indices: [10]
+
+catvton:
+  frozen: true
+  source: catvtoncode/Comfyui-CatVTON
+  upstream_repo: https://github.com/Zheng-Chong/CatVTON
+  checkpoint_repo: https://huggingface.co/zhengchong/CatVTON
+  attn_ckpt_version: mix                 # mix-48k-1024/attention
+  base_ckpt: checkpoints/SD15-inpainting # local; scheduler + unet
+  attn_ckpt: checkpoints/CatVTON         # local; mix-48k-1024/attention/model.safetensors
+  vae_ckpt: checkpoints/sd-vae-ft-mse    # local; AutoencoderKL scaling_factor 0.18215
+  precision: fp32
+  num_inference_steps: 50
+  guidance_scale: 2.5                    # CFG; active iff >1.0
+  eta: 1.0                               # DDIM
+  # scheduler is read from base_ckpt/scheduler; NOT re-set. Actual: DDIMScheduler,
+  # num_train_timesteps=1000, beta_start=0.00085, beta_end=0.012, scaled_linear,
+  # clip_sample=false, set_alpha_to_one=false, steps_offset=1, prediction_type=epsilon,
+  # timestep_spacing=leading, skip_prk_steps=true.
+  scheduler: DDIMScheduler
+  use_tf32: false
+  batch_size: 1
+  cross_attention: none                  # CatVTON SkipAttnProcessor; encoder_hidden_states=null; no text
+  paste_back: true                       # output = mask*generated + (1-mask)*person
+
+mask_source: automasker                  # automasker | bamnet | auto
+
+masks:
+  derived_root: data/derived
+  automasker_directory: automasker_M0
+  bamnet_directory: bamnet_M
+  expected_height: 1024
+  expected_width: 768
+  polarity: editable_white               # 255/white=editable, 0/black=protected
+  binary: true
+
+pgs:
+  enabled: false
+  # ρ (rho) = correction_strength. Latent correction x_t' = x_t - rho*mask*grad/RMS(grad).
+  # rho=0 -> no-op baseline. NOT beta / min_confidence / guidance_scale / eta. See docs/PGS.md.
+  rho: 0.01
+  correction_strength: 0.01
+  strength_by_step: {}
+  beta: 0.1                              # soft-argmax temperature
+  soft_argmax_temperature: 0.1
+  forward_iteration_indices: [10, 15, 20, 25, 30, 35]  # 0-based denoise loop indices
+  correction_mask: editable_person       # editable_person | whole_person
+  min_confidence: 0.2
+  epsilon: 1.0e-8
+  vitpose:
+    backend: standalone                  # standalone (pure torch, no MMCV) | mmpose
+    # configured wholebody-133 template; NOTE local checkpoint is COCO-17 ViTPose-S (see docs/PGS.md)
+    config: third_party/ViTPose/configs/wholebody/2d_kpt_sview_rgb_img/topdown_heatmap/coco-wholebody/ViTPose_base_wholebody_256x192.py
+    checkpoint: checkpoints/ViTPose/vitpose_small.pth   # COMPATIBLE trained ViTPose required; verified COCO-17, NOT wholebody-133
+    input_size: [192, 256]               # (W,H)
+    frozen: true
+  sips:
+    # Person 3 must provide EXACTLY seven name->[a,b,c,d] (distance(a,b)/distance(c,d)),
+    # keyed to the ViTPose ordering used. NOT invented. See pgs/sips_definitions.py.
+    ratio_definitions: {}
+    definitions_file: null
+    min_confidence: 0.2
+
+dataset:
+  name: VITON-HD
+  root: data/VTON-HD
+  split: test                            # train | test | val; official splits 11647/2032; NO invented validation
+  train_pairs: train_pairs.txt
+  test_pairs: test_pairs.txt
+
+checkpoints:
+  root: checkpoints
+
+# NOTE: proposal-only `defaults` in experiment_{a,b,c}.yaml is merged by inference/config_loader.py.

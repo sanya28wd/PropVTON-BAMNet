@@ -1,0 +1,12 @@
+{
+  "run_name": "bamnet_hpc_final_20261128_01",
+  "checkpoint_epoch_note": "best.pt (best validation Dice)",
+  "num_masks": 4064,
+  "format": "PNG, mode L, 768x1024 (W x H), 255 = editable, 0 = protected; M subset of M0, M and P disjoint",
+  "mean_area_ratio_paired": 0.7016274763079448,
+  "mean_area_ratio_unpaired": 0.7368304016250202,
+  "model_ms_per_image": 3.265547816778325,
+  "total_ms_per_image_with_io": 32.05504859129643,
+  "peak_gpu_memory_mb_batch16": 1766.0322265625,
+  "gpu": "NVIDIA H200 NVL"
+}

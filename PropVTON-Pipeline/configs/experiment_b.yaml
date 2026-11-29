@@ -1,0 +1,7 @@
+# Experiment B: CatVTON + Person-1 BAM-Net refined masks (bamnet_M). PGS off.
+# Requires Person 1 trained BAM-Net checkpoint and/or pre-exported pair masks; NOT substituted.
+defaults: experiment.yaml
+experiment: B
+mask_source: bamnet
+pgs:
+  enabled: false
