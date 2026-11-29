@@ -1,0 +1,1604 @@
+diff --git a/__init__.py b/__init__.py
+index 5eca051d6664bb9b2a9210d7d1474ba61378b2e7..7b413f69e51b9df8f94edb76c473b607e8d3b0ff 100644
+--- a/__init__.py
++++ b/__init__.py
+@@ -1,5 +1,11 @@
+ import os
++import sys
++from pathlib import Path
+ import torch
++PROJECT_ROOT = Path(__file__).resolve().parents[2]
++if str(PROJECT_ROOT) not in sys.path:
++    sys.path.insert(0, str(PROJECT_ROOT))
++from models.device import resolve_device, make_generator
+ from .model.cloth_masker import AutoMasker as AM
+ from .model.cloth_masker import vis_mask
+ from .model.pipeline import CatVTONPipeline
+@@ -21,6 +27,8 @@ class LoadCatVTONPipeline:
+                 "sd15_inpaint_path": ("STRING", {"default": "runwayml/stable-diffusion-inpainting"}),
+                 "catvton_path": ("STRING", {"default": "zhengchong/CatVTON"}),
+                 "mixed_precision": (["fp32", "fp16", "bf16"],),
++                "device": (["auto", "mps", "cuda", "cpu"],),
++                "vae_path": ("STRING", {"default": str(PROJECT_ROOT / "checkpoints" / "sd-vae-ft-mse")}),
+             }
+         }
+ 
+@@ -29,7 +37,8 @@ class LoadCatVTONPipeline:
+     FUNCTION = "load"
+     CATEGORY = "CatVTON" 
+         
+-    def load(self, sd15_inpaint_path, catvton_path, mixed_precision):
++    def load(self, sd15_inpaint_path, catvton_path, mixed_precision,
++             vae_path="stabilityai/sd-vae-ft-mse", device="auto"):
+         mixed_precision = {
+             "fp32": torch.float32,
+             "fp16": torch.float16,
+@@ -41,7 +50,8 @@ class LoadCatVTONPipeline:
+             attn_ckpt_version="mix",
+             weight_dtype=mixed_precision,
+             use_tf32=True,
+-            device='cuda'
++            device=resolve_device(device),
++            vae_ckpt=vae_path,
+         )
+         return (pipeline,)
+ 
+@@ -54,6 +64,7 @@ class LoadAutoMasker:
+         return {
+             "required": {
+                 "catvton_path": ("STRING", {"default": "zhengchong/CatVTON"}),
++                "device": (["auto", "mps", "cuda", "cpu"],),
+             }
+         }
+ 
+@@ -62,12 +73,12 @@ class LoadAutoMasker:
+     FUNCTION = "load"
+     CATEGORY = "CatVTON" 
+         
+-    def load(self, catvton_path):
++    def load(self, catvton_path, device="auto"):
+         catvton_path = snapshot_download(repo_id=catvton_path)
+         automasker = AM(
+             densepose_ckpt=os.path.join(catvton_path, "DensePose"),
+             schp_ckpt=os.path.join(catvton_path, "SCHP"),
+-            device='cuda', 
++            device=resolve_device(device),
+         )
+         return (automasker,)
+ 
+@@ -111,7 +122,7 @@ class CatVTON:
+         refer_image = to_pil_image(refer_image)
+         mask_image = mask_image[0]
+         mask_image = to_pil_image(mask_image)
+-        generator = torch.Generator(device='cuda').manual_seed(seed)
++        generator = make_generator(seed, getattr(pipe, "device", None))
+         person_image = resize_and_crop(target_image, (768, 1024))
+         cloth_image = resize_and_padding(refer_image, (768, 1024))
+         mask = resize_and_crop(mask_image, (768, 1024))
+@@ -180,4 +191,4 @@ NODE_CLASS_MAPPINGS = {c.__name__: c for c in _export_classes}
+ 
+ NODE_DISPLAY_NAME_MAPPINGS = {
+     c.__name__: getattr(c, "display_name", c.__name__) for c in _export_classes
+-}
+\ No newline at end of file
++}
+diff --git a/model/DensePose/__init__.py b/model/DensePose/__init__.py
+index 91d21d39d73fed04aa9f2cb2dcb05aadaad9346e..f3270e9aafdc428ec6d0d69173c7313a237a604d 100644
+--- a/model/DensePose/__init__.py
++++ b/model/DensePose/__init__.py
+@@ -8,6 +8,8 @@ import time
+ import cv2
+ import numpy as np
+ import torch
++from models.device import resolve_device
++from models.densepose_utils import first_densepose_detection
+ from PIL import Image
+ from densepose import add_densepose_config
+ from densepose.vis.base import CompoundVisualizer
+@@ -29,8 +31,8 @@ class DensePose:
+     Noted that the config file should match the model checkpoint and Base-DensePose-RCNN-FPN.yaml is also needed.
+     """
+ 
+-    def __init__(self, model_path="./checkpoints/densepose_", device="cuda"):
+-        self.device = device
++    def __init__(self, model_path="./checkpoints/densepose_", device=None):
++        self.device = resolve_device(device)
+         self.config_path = os.path.join(model_path, 'densepose_rcnn_R_50_FPN_s1x.yaml')
+         self.model_path = os.path.join(model_path, 'model_final_162be9.pkl')
+         self.visualizations = ["dp_segm"]
+@@ -48,6 +50,7 @@ class DensePose:
+         cfg.merge_from_file(self.config_path)
+         cfg.merge_from_list(opts)
+         cfg.MODEL.WEIGHTS = self.model_path
++        cfg.MODEL.DEVICE = str(self.device)
+         cfg.freeze()
+         return cfg
+ 
+@@ -95,7 +98,7 @@ class DensePose:
+         H, W, _ = entry["image"].shape
+         result = np.zeros((H, W), dtype=np.uint8)
+ 
+-        data, box = data[0]
++        data, box = first_densepose_detection(data)
+         x, y, w, h = [int(_) for _ in box[0].cpu().numpy()]
+         i_array = data[0].labels[None].cpu().numpy()[0]
+         result[y:y + h, x:x + w] = i_array
+@@ -138,11 +141,7 @@ class DensePose:
+ 
+             with torch.no_grad():
+                 outputs = self.predictor(img)["instances"]
+-                try:
+-                    self.execute_on_outputs(context, {"file_name": file_name, "image": img}, outputs)
+-                except Exception as e:
+-                    null_gray = Image.new('L', (1, 1))
+-                    null_gray.save(output_path)
++                self.execute_on_outputs(context, {"file_name": file_name, "image": img}, outputs)
+ 
+         dense_gray = Image.open(output_path).convert("L")
+         dense_gray = dense_gray.resize((w, h), Image.NEAREST)
+diff --git a/model/SCHP/datasets/datasets.py b/model/SCHP/datasets/datasets.py
+index db86905bac8fc0a8fa7d76575d5632a6f3a1cdf9..ad067b9067a9dccf16d75cf834eda9479ed613e3 100644
+--- a/model/SCHP/datasets/datasets.py
++++ b/model/SCHP/datasets/datasets.py
+@@ -141,7 +141,7 @@ class LIPDataValSet(data.Dataset):
+         self.crop_size = np.asarray(crop_size)
+ 
+         val_list=[]
+-        for root, dirs, files in os.walk("/home/chongzheng_p23/data/Datasets/UniFashion/YOOX/YOOX-Images"):
++        for root, dirs, files in os.walk(self.root):
+             for file in files:
+                 if file.endswith(".jpg"):
+                     source_file_path = os.path.join(root, file)
+diff --git a/model/SCHP/evaluate.py b/model/SCHP/evaluate.py
+index 788ce4b223c3d94f00dd4491a6ca9eb78da05eab..61c37dd2ae50edbaa8fe07d2e781a30954bd14d5 100644
+--- a/model/SCHP/evaluate.py
++++ b/model/SCHP/evaluate.py
+@@ -13,6 +13,8 @@
+ 
+ import os
+ import argparse
++import sys
++from pathlib import Path
+ import numpy as np
+ import torch
+ 
+@@ -27,6 +29,10 @@ from datasets.datasets import LIPDataValSet
+ from utils.miou import compute_mean_ioU
+ from utils.transforms import BGR2RGB_transform
+ from utils.transforms import transform_parsing
++PROJECT_ROOT = Path(__file__).resolve().parents[4]
++if str(PROJECT_ROOT) not in sys.path:
++    sys.path.insert(0, str(PROJECT_ROOT))
++from models.device import resolve_device
+ 
+ 
+ def get_arguments():
+@@ -50,7 +56,7 @@ def get_arguments():
+     # Evaluation Preference
+     parser.add_argument("--log-dir", type=str, default='./log')
+     parser.add_argument("--model-restore", type=str, 
+-                        default='/data1/chongzheng/zhangwq/Self-Correction-Human-Parsing-master/exp-schp-201908301523-atr.pth')
++                        default='checkpoints/SCHP/exp-schp-201908301523-atr.pth')
+     parser.add_argument("--gpu", type=str, default='0', help="choose gpu device.")
+     parser.add_argument("--save-results", action="store_true", help="whether to save the results.")
+     parser.add_argument("--flip", action="store_true", help="random flip during the test.")
+@@ -160,14 +166,15 @@ def main():
+     testloader = data.DataLoader(lip_test_dataset, batch_size=args.batch_size, shuffle=False, pin_memory=True)
+ 
+     # Load model weight
+-    state_dict = torch.load(args.model_restore)['state_dict']
++    state_dict = torch.load(args.model_restore, map_location='cpu')['state_dict']
+     from collections import OrderedDict
+     new_state_dict = OrderedDict()
+     for k, v in state_dict.items():
+         name = k[7:]  # remove `module.`
+         new_state_dict[name] = v
+     model.load_state_dict(new_state_dict)
+-    model.cuda()
++    device = resolve_device()
++    model.to(device)
+     model.eval()
+ 
+     sp_results_dir = os.path.join(args.log_dir, 'sp_results')
+@@ -190,7 +197,7 @@ def main():
+             h = meta['height'].numpy()[0]
+             scales[idx, :] = s
+             centers[idx, :] = c
+-            parsing, logits = multi_scale_testing(model, image.cuda(), crop_size=input_size, flip=args.flip,
++            parsing, logits = multi_scale_testing(model, image.to(device), crop_size=input_size, flip=args.flip,
+                                                   multi_scales=multi_scales)
+             if args.save_results:
+                 parsing_result = transform_parsing(parsing, c, s, w, h, input_size)
+diff --git a/model/SCHP/modules/bn.py b/model/SCHP/modules/bn.py
+index a794698867e89140a030d550d832e6fa12561c8b..be60446d07b766faa57d4952081a01d507279b8e 100644
+--- a/model/SCHP/modules/bn.py
++++ b/model/SCHP/modules/bn.py
+@@ -8,6 +8,45 @@ except ImportError:
+     from Queue import Queue
+ 
+ from .functions import *
++from .functions import INPLACE_ABN_EXTENSION_AVAILABLE
++
++
++def _pytorch_inplace_abn(module, x):
++    """PyTorch equivalent of the fused ABN forward used for evaluation.
++
++    The fused implementation scales normalized values by ``abs(weight) + eps``
++    before adding bias. This fallback intentionally rejects training because
++    the original InPlaceABNSync distributed-statistics semantics are not
++    reproduced here. It preserves the module's checkpoint keys and buffers.
++    """
++    if module.training:
++        raise RuntimeError(
++            "The PyTorch InPlaceABN fallback is evaluation-only; "
++            "use the original CUDA extension for SCHP training."
++        )
++    x = functional.batch_norm(
++        x,
++        module.running_mean,
++        module.running_var,
++        weight=None,
++        bias=None,
++        training=False,
++        momentum=module.momentum,
++        eps=module.eps,
++    )
++    if module.affine:
++        shape = (1, -1) + (1,) * (x.ndim - 2)
++        scale = (module.weight.abs() + module.eps).view(shape)
++        bias = module.bias.view(shape)
++        x = x * scale + bias
++
++    if module.activation == ACT_RELU:
++        return functional.relu(x, inplace=True)
++    if module.activation == ACT_LEAKY_RELU:
++        return functional.leaky_relu(x, negative_slope=module.slope, inplace=True)
++    if module.activation == ACT_ELU:
++        return functional.elu(x, inplace=True)
++    return x
+ 
+ 
+ class ABN(nn.Module):
+@@ -105,6 +144,8 @@ class InPlaceABN(ABN):
+         super(InPlaceABN, self).__init__(num_features, eps, momentum, affine, activation, slope)
+ 
+     def forward(self, x):
++        if not INPLACE_ABN_EXTENSION_AVAILABLE:
++            return _pytorch_inplace_abn(self, x)
+         x, _, _ = inplace_abn(x, self.weight, self.bias, self.running_mean, self.running_var,
+                            self.training, self.momentum, self.eps, self.activation, self.slope)
+         return x
+@@ -116,6 +157,10 @@ class InPlaceABNSync(ABN):
+     """
+ 
+     def forward(self, x):
++        if not INPLACE_ABN_EXTENSION_AVAILABLE:
++            # SCHP inference is single-process and uses eval() running stats;
++            # cross-device synchronization is only relevant during training.
++            return _pytorch_inplace_abn(self, x)
+         x, _, _ =  inplace_abn_sync(x, self.weight, self.bias, self.running_mean, self.running_var,
+                                    self.training, self.momentum, self.eps, self.activation, self.slope)
+         return x
+diff --git a/model/SCHP/modules/functions.py b/model/SCHP/modules/functions.py
+index aea9729c0e6944c07bbd63368956e63ab4c76c86..c766f91f5924f99596b953fed2f5340f8b7d9898 100644
+--- a/model/SCHP/modules/functions.py
++++ b/model/SCHP/modules/functions.py
+@@ -1,21 +1,32 @@
+ from os import path
++import os
+ import torch
+ import torch.distributed as dist
+ import torch.autograd as autograd
+ import torch.cuda.comm as comm
+ from torch.autograd.function import once_differentiable
+-from torch.utils.cpp_extension import load
++from torch.utils.cpp_extension import CUDA_HOME, load
+ 
+ _src_path = path.join(path.dirname(path.abspath(__file__)), "src")
+-_backend = load(name="inplace_abn",
+-                extra_cflags=["-O3"],
+-                sources=[path.join(_src_path, f) for f in [
+-                    "inplace_abn.cpp",
+-                    "inplace_abn_cpu.cpp",
+-                    "inplace_abn_cuda.cu",
+-                    "inplace_abn_cuda_half.cu"
+-                ]],
+-                extra_cuda_cflags=["--expt-extended-lambda"])
++# The original fused extension contains both CPU and CUDA kernels, but its
++# build command always includes CUDA sources and CUDA compiler flags. Do not
++# try to build that extension on CPU/MPS-only machines. SCHP's evaluation path
++# uses running statistics, so bn.py can use the mathematically equivalent
++# PyTorch implementation there. Keep the original extension unchanged for
++# CUDA installations.
++_backend = None
++if torch.cuda.is_available() and CUDA_HOME is not None and os.getenv("SCHP_PYTORCH_ABN") != "1":
++    _backend = load(name="inplace_abn",
++                    extra_cflags=["-O3"],
++                    sources=[path.join(_src_path, f) for f in [
++                        "inplace_abn.cpp",
++                        "inplace_abn_cpu.cpp",
++                        "inplace_abn_cuda.cu",
++                        "inplace_abn_cuda_half.cu"
++                    ]],
++                    extra_cuda_cflags=["--expt-extended-lambda"])
++
++INPLACE_ABN_EXTENSION_AVAILABLE = _backend is not None
+ 
+ # Activation names
+ ACT_RELU = "relu"
+diff --git a/model/SCHP/modules/misc.py b/model/SCHP/modules/misc.py
+index 3c50b69b38c950801baacba8b3684ffd23aef08b..7f1ef3c692a56f67830cd9b202e954dc4bb169ec 100644
+--- a/model/SCHP/modules/misc.py
++++ b/model/SCHP/modules/misc.py
+@@ -17,5 +17,9 @@ class SingleGPU(nn.Module):
+         self.module=module
+ 
+     def forward(self, input):
+-        return self.module(input.cuda(non_blocking=True))
++        try:
++            device = next(self.module.parameters()).device
++        except StopIteration:
++            device = input.device
++        return self.module(input.to(device, non_blocking=device.type == "cuda"))
+ 
+diff --git a/model/SCHP/networks/AugmentCE2P.py b/model/SCHP/networks/AugmentCE2P.py
+index 51ec9bb880ac3ece9be382c612d0d7bf50f0f113..3ee8f7d5097133e228404ab48013c639b9efcca6 100644
+--- a/model/SCHP/networks/AugmentCE2P.py
++++ b/model/SCHP/networks/AugmentCE2P.py
+@@ -22,6 +22,30 @@ from ..modules import InPlaceABNSync
+ 
+ BatchNorm2d = functools.partial(InPlaceABNSync, activation='none')
+ 
++
++class MPSCompatibleAdaptiveAvgPool2d(nn.AdaptiveAvgPool2d):
++    """Use CPU for MPS adaptive-pool shapes unsupported by the MPS kernel.
++
++    PyTorch's MPS kernel currently rejects non-divisible input/output spatial
++    sizes. CPU adaptive pooling implements the same binning operation; moving
++    only this small feature tensor preserves the SCHP network and checkpoint.
++    """
++
++    def forward(self, input):
++        if input.device.type != "mps":
++            return super().forward(input)
++        output_size = self.output_size
++        if isinstance(output_size, int):
++            output_size = (output_size, output_size)
++        input_size = input.shape[-2:]
++        normalized_output = tuple(
++            input_dim if output_dim is None else output_dim
++            for input_dim, output_dim in zip(input_size, output_size)
++        )
++        if any(input_dim % output_dim for input_dim, output_dim in zip(input_size, normalized_output)):
++            return F.adaptive_avg_pool2d(input.to("cpu"), self.output_size).to(input.device)
++        return super().forward(input)
++
+ affine_par = True
+ 
+ pretrained_settings = {
+@@ -103,7 +127,7 @@ class PSPModule(nn.Module):
+         )
+ 
+     def _make_stage(self, features, out_features, size):
+-        prior = nn.AdaptiveAvgPool2d(output_size=(size, size))
++        prior = MPSCompatibleAdaptiveAvgPool2d(output_size=(size, size))
+         conv = nn.Conv2d(features, out_features, kernel_size=1, bias=False)
+         bn = InPlaceABNSync(out_features)
+         return nn.Sequential(prior, conv, bn)
+diff --git a/model/SCHP/shai.py b/model/SCHP/shai.py
+index 668b244f715ddd9c4316c30b1f525aa660ac38fb..293a59559cf4a88635a1a7095de035171ca4144c 100644
+--- a/model/SCHP/shai.py
++++ b/model/SCHP/shai.py
+@@ -1,20 +1,23 @@
++"""Small manual directory listing helper for SCHP datasets."""
++from __future__ import annotations
+ 
++import argparse
+ import os
+-import cv2
+-import numpy as np
+-# import matplotlib.pyplot as plt
+-import json
+-import random
++from pathlib import Path
+ 
+ 
++def main() -> None:
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("image_root", nargs="?", default=os.environ.get("SCHP_IMAGE_ROOT", "data/YOOX-Images"))
++    args = parser.parse_args()
++    root_path = Path(args.image_root)
++    if not root_path.is_dir():
++        parser.error(f"image directory does not exist: {root_path}")
++    for root, _dirs, files in os.walk(root_path):
++        for filename in files:
++            if filename.lower().endswith(".jpg"):
++                print(Path(root) / filename)
+ 
+-for root, dirs, files in os.walk("/home/chongzheng_p23/data/Datasets/UniFashion/YOOX/YOOX-Images"):
+-    for file in files:
+-        if file.endswith(".jpg"):
+-            source_file_path = os.path.join(root, file)
+-            print(source_file_path)
+-            save = root.replace("YOOX-Images","YOOX-SCHP")
+-            print(save)
+-            print(root)
+-            # img_name = source_file_path.split("/")[-1].split(".")[0]
+-            # print(img_name)
+\ No newline at end of file
++
++if __name__ == "__main__":
++    main()
+diff --git a/model/SCHP/simple_extractor.py b/model/SCHP/simple_extractor.py
+index d42eeb0f27483a47d8ca98c7a2fb067f5d9f0d06..1b17e89d5c061ebc15ed81ecc14f1772ba2e6a56 100644
+--- a/model/SCHP/simple_extractor.py
++++ b/model/SCHP/simple_extractor.py
+@@ -13,6 +13,8 @@
+ 
+ import os
+ import threading
++import sys
++from pathlib import Path
+ import torch
+ import argparse
+ import numpy as np
+@@ -25,6 +27,10 @@ import torchvision.transforms as transforms
+ 
+ from utils.transforms import transform_logits
+ from datasets.simple_extractor_dataset import SimpleFolderDataset
++PROJECT_ROOT = Path(__file__).resolve().parents[4]
++if str(PROJECT_ROOT) not in sys.path:
++    sys.path.insert(0, str(PROJECT_ROOT))
++from models.device import resolve_device
+ 
+ dataset_settings = {
+     'lip': {
+@@ -56,12 +62,12 @@ def get_arguments():
+     parser = argparse.ArgumentParser(description="Self Correction for Human Parsing")
+ 
+     parser.add_argument("--dataset", type=str, default='atr', choices=['lip', 'atr', 'pascal'])
+-    parser.add_argument("--model-restore", type=str, 
+-                        default='/data1/chongzheng/zhangwq/Self-Correction-Human-Parsing-master/exp-schp-201908301523-atr.pth',
++    parser.add_argument("--model-restore", type=str,
++                        default='checkpoints/SCHP/exp-schp-201908301523-atr.pth',
+                         help="restore pretrained model parameters.")
+     parser.add_argument("--gpu", type=str, default='0', help="choose gpu device.")
+-    parser.add_argument("--input-dir", type=str, default='/home/chongzheng_p23/data/Datasets/UniFashion/YOOX/YOOX-Images', help="path of input image folder.")
+-    parser.add_argument("--output-dir", type=str, default='/home/chongzheng_p23/data/Datasets/UniFashion/YOOX/YOOX-SCHP', help="path of output image folder.")
++    parser.add_argument("--input-dir", type=str, default='data/YOOX-Images', help="path of input image folder.")
++    parser.add_argument("--output-dir", type=str, default='data/YOOX-SCHP', help="path of output image folder.")
+     parser.add_argument("--logits", action='store_true', default=False, help="whether to save the logits.")
+ 
+     return parser.parse_args()
+@@ -107,14 +113,15 @@ def process(str):
+ 
+     model = networks.init_model('resnet101', num_classes=num_classes, pretrained=None)
+ 
+-    state_dict = torch.load(args.model_restore)['state_dict']
++    state_dict = torch.load(args.model_restore, map_location='cpu')['state_dict']
+     from collections import OrderedDict
+     new_state_dict = OrderedDict()
+     for k, v in state_dict.items():
+         name = k[7:]  # remove `module.`
+         new_state_dict[name] = v
+     model.load_state_dict(new_state_dict)
+-    model.cuda()
++    device = resolve_device()
++    model.to(device)
+     model.eval()
+ 
+     transform = transforms.Compose([
+@@ -135,7 +142,8 @@ def process(str):
+             image, meta = batch
+             
+             img_path = meta['img_path'][0]
+-            save_path = img_path.replace("YOOX-Images","YOOX-SCHP").replace(".jpg",".png")
++            relative_path = os.path.relpath(img_path, data_root)
++            save_path = os.path.join(args.output_dir, os.path.splitext(relative_path)[0] + ".png")
+ 
+             if not os.path.exists(save_path):
+                 img_name = meta['name'][0]
+@@ -144,12 +152,12 @@ def process(str):
+                 w = meta['width'].numpy()[0]
+                 h = meta['height'].numpy()[0]
+                 root = meta['root'][0]
+-                save_root = root.replace("YOOX-Images","YOOX-SCHP")
++                save_root = os.path.dirname(save_path)
+ 
+                 if not os.path.exists(save_root):
+                     os.makedirs(save_root)
+ 
+-                output = model(image.cuda())
++                output = model(image.to(device))
+                 upsample = torch.nn.Upsample(size=input_size, mode='bilinear', align_corners=True)
+                 upsample_output = upsample(output[0][-1][0].unsqueeze(0))
+                 upsample_output = upsample_output.squeeze()
+@@ -168,37 +176,5 @@ def process(str):
+ 
+ 
+ if __name__ == '__main__':
+-    devices = [2]*11
+-    # devices = [1]*13
+-    consumer_threads = []
+-    data_list=["/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/men/Underwear",
+-                "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/men/T-Shirts and Tops",
+-                "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/men/Swimwear",
+-                "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/men/Sweaters and Sweatshirts",
+-                "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/men/Suits and Blazers",
+-                "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/men/Shirts",
+-                "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/men/Pants",
+-                "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/men/Jumpsuits and Overalls",
+-                "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/men/Jeans and Denim",
+-                "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/men/Coats & Jackets",
+-                "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/men/Activewear"]
+-
+-    # data_list=[ "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/women/Underwear",
+-    #             "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/women/T-Shirts and Tops",
+-    #             "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/women/Swimwear",
+-    #             "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/women/Sweaters and Sweatshirts",
+-    #             "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/women/Suits and Blazers",
+-    #             "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/women/Skirts",
+-    #             "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/women/Shirts",
+-    #             "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/women/Pants",
+-    #             "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/women/Jumpsuits and Overalls",
+-    #             "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/women/Jeans and Denim",
+-    #             "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/women/Dresses",
+-    #             "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/women/Coats & Jackets",
+-    #             "/data1/chongzheng/Datasets/UniFashion/YOOX/YOOX-Images/women/Activewear"]
+-
+-    for i, dataroot in zip(devices,data_list):
+-        device = f'cuda:{i}'
+-        consumer_threads.append(threading.Thread(target=process,args=(dataroot,)))
+-        consumer_threads[-1].start()
+-    # main()
++    args = get_arguments()
++    process(args.input_dir)
+diff --git a/model/SCHP/simple_extractor_multi.py b/model/SCHP/simple_extractor_multi.py
+index 3f26a3f68f9ecf03c59c510dfb4d63549ffa4b16..dfe05ec41a8217b92867b45bbd92bc3a6f521765 100644
+--- a/model/SCHP/simple_extractor_multi.py
++++ b/model/SCHP/simple_extractor_multi.py
+@@ -75,11 +75,11 @@ def get_arguments():
+ 
+     parser.add_argument("--dataset", type=str, default='atr', choices=['lip', 'atr', 'pascal'])
+     parser.add_argument("--model-restore", type=str, 
+-                        default='/data1/chongzheng/zhangwq/Self-Correction-Human-Parsing-master/exp-schp-201908301523-atr.pth',
++                        default='checkpoints/SCHP/exp-schp-201908301523-atr.pth',
+                         help="restore pretrained model parameters.")
+     parser.add_argument("--gpu", type=str, default='0', help="choose gpu device.")
+-    parser.add_argument("--input-dir", type=str, default='/home/chongzheng_p23/data/Datasets/UniFashion/YOOX/YOOX-Images', help="path of input image folder.")
+-    parser.add_argument("--output-dir", type=str, default='/home/chongzheng_p23/data/Datasets/UniFashion/YOOX/YOOX-SCHP', help="path of output image folder.")
++    parser.add_argument("--input-dir", type=str, default='data/YOOX-Images', help="path of input image folder.")
++    parser.add_argument("--output-dir", type=str, default='data/YOOX-SCHP', help="path of output image folder.")
+     parser.add_argument("--logits", action='store_true', default=False, help="whether to save the logits.")
+ 
+     return parser.parse_args()
+@@ -215,7 +215,7 @@ def main():
+     # dataset = SimpleFolderDataset(root=args.input_dir, input_size=input_size, transform=transform)
+     # dataloader = DataLoader(dataset)
+     image_queue = Queue()
+-    for root, dirs, files in os.walk("/home/chongzheng_p23/data/Datasets/UniFashion/YOOX/YOOX-Images"):
++    for root, dirs, files in os.walk(args.input_dir):
+         for file in files:
+             if file.endswith(".jpg"):
+                 source_file_path = os.path.join(root, file)
+diff --git a/model/SCHP/utils/criterion.py b/model/SCHP/utils/criterion.py
+index 968894319042331482692e42804f103074e4b710..d1302ed0ed59adb4203908c14d9cb7f2a2e6ba12 100644
+--- a/model/SCHP/utils/criterion.py
++++ b/model/SCHP/utils/criterion.py
+@@ -82,7 +82,7 @@ class CriterionAll(nn.Module):
+                                        mode='bilinear', align_corners=True)
+             if target[3] is None:
+                 loss += self.lamda_2 * F.cross_entropy(scale_pred, target[1],
+-                                                       weights.cuda(), ignore_index=self.ignore_index)
++                                                       weights.to(scale_pred.device), ignore_index=self.ignore_index)
+             else:
+                 soft_scale_edge = F.interpolate(input=target[3], size=(h, w),
+                                                 mode='bilinear', align_corners=True)
+@@ -137,6 +137,6 @@ def moving_average(target1, target2, alpha=1.0):
+ def to_one_hot(tensor, num_cls, dim=1, ignore_index=255):
+     b, h, w = tensor.shape
+     tensor[tensor == ignore_index] = 0
+-    onehot_tensor = torch.zeros(b, num_cls, h, w).cuda()
++    onehot_tensor = torch.zeros(b, num_cls, h, w, device=tensor.device)
+     onehot_tensor.scatter_(dim, tensor.unsqueeze(dim), 1)
+     return onehot_tensor
+diff --git a/model/SCHP/utils/lovasz_softmax.py b/model/SCHP/utils/lovasz_softmax.py
+index b6e444f684c0d9bda9d7c2d54a4e79fac0ddf081..2505d49f7e943f581fce703815ccab9f055f346d 100644
+--- a/model/SCHP/utils/lovasz_softmax.py
++++ b/model/SCHP/utils/lovasz_softmax.py
+@@ -89,7 +89,7 @@ def iou(preds, labels, C, EMPTY=1., ignore=None, per_image=False):
+ def lovasz_hinge(logits, labels, per_image=True, ignore=None):
+     """
+     Binary Lovasz hinge loss
+-      logits: [B, H, W] Variable, logits at each pixel (between -\infty and +\infty)
++      logits: [B, H, W] Variable, logits at each pixel (between -\\infty and +\\infty)
+       labels: [B, H, W] Tensor, binary ground truth masks (0 or 1)
+       per_image: compute the loss per image instead of per batch
+       ignore: void class id
+@@ -105,7 +105,7 @@ def lovasz_hinge(logits, labels, per_image=True, ignore=None):
+ def lovasz_hinge_flat(logits, labels):
+     """
+     Binary Lovasz hinge loss
+-      logits: [P] Variable, logits at each prediction (between -\infty and +\infty)
++      logits: [P] Variable, logits at each prediction (between -\\infty and +\\infty)
+       labels: [P] Tensor, binary ground truth labels (0 or 1)
+       ignore: label to ignore
+     """
+@@ -150,7 +150,7 @@ class StableBCELoss(torch.nn.modules.Module):
+ def binary_xloss(logits, labels, ignore=None):
+     """
+     Binary Cross entropy loss
+-      logits: [B, H, W] Variable, logits at each pixel (between -\infty and +\infty)
++      logits: [B, H, W] Variable, logits at each pixel (between -\\infty and +\\infty)
+       labels: [B, H, W] Tensor, binary ground truth masks (0 or 1)
+       ignore: void class id
+     """
+@@ -195,7 +195,7 @@ def lovasz_softmax_flat(probas, labels, classes='present', weighted=None):
+     class_to_sum = list(range(C)) if classes in ['all', 'present'] else classes
+     for c in class_to_sum:
+         fg = (labels == c).float()  # foreground for class c
+-        if (classes is 'present' and fg.sum() == 0):
++        if (classes == 'present' and fg.sum() == 0):
+             continue
+         if C == 1:
+             if len(classes) > 1:
+@@ -276,4 +276,4 @@ class LovaszSoftmax(nn.Module):
+ 
+     def forward(self, pred, label):
+         pred = F.softmax(pred, dim=1)
+-        return self.lovasz_softmax(pred, label, per_image=self.per_image, ignore=self.ignore_index, weighted=self.weighted)
+\ No newline at end of file
++        return self.lovasz_softmax(pred, label, per_image=self.per_image, ignore=self.ignore_index, weighted=self.weighted)
+diff --git a/model/attn_processor.py b/model/attn_processor.py
+index 532fa531807a912b718f28689d8cd021cc1aa067..ae01455c2835eb30ef13da07301a4d2f63ca563d 100644
+--- a/model/attn_processor.py
++++ b/model/attn_processor.py
+@@ -2,6 +2,33 @@ from torch.nn import functional as F
+ import torch
+ 
+ 
++def chunked_scaled_dot_product_attention(query, key, value, attn_mask=None,
++                                         dropout_p=0.0, is_causal=False,
++                                         query_chunk_size=512):
++    """Memory-bounded SDPA; chunks query rows. Numerically equivalent to F.scaled_dot_product_attention.
++
++    Each output row depends only on one query row, so chunking queries does not
++    change results (up to floating-point reduction order). Bounds peak attention
++    matrix memory to query_chunk_size x key_len instead of query_len x key_len.
++    """
++    query_len = query.shape[-2]
++    if query_len <= query_chunk_size or is_causal:
++        return F.scaled_dot_product_attention(
++            query, key, value, attn_mask=attn_mask, dropout_p=dropout_p, is_causal=is_causal
++        )
++    outputs = []
++    for start in range(0, query_len, query_chunk_size):
++        q_chunk = query[..., start:start + query_chunk_size, :]
++        mask_chunk = attn_mask
++        if attn_mask is not None and attn_mask.dim() >= 2:
++            mask_chunk = attn_mask[..., start:start + query_chunk_size, :]
++        outputs.append(F.scaled_dot_product_attention(
++            q_chunk, key, value, attn_mask=mask_chunk, dropout_p=dropout_p, is_causal=False
++        ))
++    return torch.cat(outputs, dim=-2)
++
++
++
+ class SkipAttnProcessor(torch.nn.Module):
+     def __init__(self, *args, **kwargs) -> None:
+         super().__init__()
+@@ -85,7 +112,7 @@ class AttnProcessor2_0(torch.nn.Module):
+ 
+         # the output of sdp = (batch, num_heads, seq_len, head_dim)
+         # TODO: add support for attn.scale when we move to Torch 2.1
+-        hidden_states = F.scaled_dot_product_attention(
++        hidden_states = chunked_scaled_dot_product_attention(
+             query, key, value, attn_mask=attention_mask, dropout_p=0.0, is_causal=False
+         )
+ 
+diff --git a/model/cloth_masker.py b/model/cloth_masker.py
+index 83f32850a7edfe2b2e4d11043b7c9ebc6af9480c..53a2a437e0d5f1b0b1a495418c18fef7a54084ec 100644
+--- a/model/cloth_masker.py
++++ b/model/cloth_masker.py
+@@ -7,7 +7,7 @@ from diffusers.image_processor import VaeImageProcessor
+ import torch
+ 
+ from ..model.SCHP import SCHP  # type: ignore
+-from ..model.DensePose import DensePose  # type: ignore
++from models.device import resolve_device
+ 
+ DENSE_INDEX_MAP = {
+     "background": [0],
+@@ -157,11 +157,19 @@ class AutoMasker:
+         self, 
+         densepose_ckpt='./Models/DensePose', 
+         schp_ckpt='./Models/SCHP', 
+-        device='cuda'):
++        device=None):
++        device = resolve_device(device)
+         np.random.seed(0)
+         torch.manual_seed(0)
+-        torch.cuda.manual_seed(0)
++        if torch.cuda.is_available():
++            torch.cuda.manual_seed_all(0)
+         
++        # Keep DensePose optional at module-import time. Its official v0.6
++        # runtime is installed in a separate Rosetta environment on macOS;
++        # SCHP and the original mask-generation logic can still be imported
++        # and used from the native PropVTON environment.
++        from ..model.DensePose import DensePose  # type: ignore
++
+         self.densepose_processor = DensePose(densepose_ckpt, device)
+         self.schp_processor_atr = SCHP(ckpt_path=os.path.join(schp_ckpt, 'exp-schp-201908301523-atr.pth'), device=device)
+         self.schp_processor_lip = SCHP(ckpt_path=os.path.join(schp_ckpt, 'exp-schp-201908261155-lip.pth'), device=device)
+diff --git a/model/pipeline.py b/model/pipeline.py
+index e50fb5fea04315d05f88da8198a82469a9a5f39d..92eee2756a1d439c0b5a7573249775d5055c980c 100644
+--- a/model/pipeline.py
++++ b/model/pipeline.py
+@@ -1,4 +1,5 @@
+ import inspect
++import gc
+ import os
+ from typing import Union
+ import PIL
+@@ -21,6 +22,9 @@ from ..utils import (
+     resize_and_crop,
+     resize_and_padding,
+ )
++from pgs.latent_correction import normalized_masked_correction
++from pgs.scheduler import ddim_pred_original_sample
++from models.device import resolve_device
+ 
+ 
+ class CatVTONPipeline:
+@@ -30,26 +34,31 @@ class CatVTONPipeline:
+         attn_ckpt, 
+         attn_ckpt_version="mix",
+         weight_dtype=torch.float32,
+-        device='cuda',
++        device=None,
+         compile=False,
+         use_tf32=True,
++        vae_ckpt="stabilityai/sd-vae-ft-mse",
+     ):
+-        self.device = device
++        self.device = resolve_device(device)
+         self.weight_dtype = weight_dtype
+ 
+         self.noise_scheduler = DDIMScheduler.from_pretrained(base_ckpt, subfolder="scheduler")
+-        self.vae = AutoencoderKL.from_pretrained("stabilityai/sd-vae-ft-mse").to(device, dtype=weight_dtype)
+-        self.unet = UNet2DConditionModel.from_pretrained(base_ckpt, subfolder="unet").to(device, dtype=weight_dtype)
++        self.vae = AutoencoderKL.from_pretrained(vae_ckpt).to(self.device, dtype=weight_dtype)
++        self.unet = UNet2DConditionModel.from_pretrained(base_ckpt, subfolder="unet").to(self.device, dtype=weight_dtype)
+         init_adapter(self.unet, cross_attn_cls=SkipAttnProcessor)  # Skip Cross-Attention
+         self.attn_modules = get_trainable_module(self.unet, "attention")
+         self.auto_attn_ckpt_load(attn_ckpt, attn_ckpt_version)
++        # CatVTON is used as a frozen inference backbone. PGS differentiates
++        # with respect to the current latent only, never these model weights.
++        self.unet.requires_grad_(False)
++        self.vae.requires_grad_(False)
+         # Pytorch 2.0 Compile
+         if compile:
+             self.unet = torch.compile(self.unet)
+             self.vae = torch.compile(self.vae, mode="reduce-overhead")
+             
+         # Enable TF32 for faster training on Ampere GPUs (A100 and RTX 30 series).
+-        if use_tf32:
++        if use_tf32 and self.device.type == "cuda":
+             torch.set_float32_matmul_precision("high")
+             torch.backends.cuda.matmul.allow_tf32 = True
+ 
+@@ -109,6 +118,7 @@ class CatVTONPipeline:
+         width: int = 768,
+         generator=None,
+         eta=1.0,
++        pgs_runtime=None,
+         **kwargs
+     ):
+         concat_dim = -2  # FIXME: y axis concat
+@@ -117,13 +127,25 @@ class CatVTONPipeline:
+         image = prepare_image(image).to(self.device, dtype=self.weight_dtype)
+         condition_image = prepare_image(condition_image).to(self.device, dtype=self.weight_dtype)
+         mask = prepare_mask_image(mask).to(self.device, dtype=self.weight_dtype)
++        original_person_rgb = image.float().div(2).add(0.5).clamp(0, 1)
++        person_edit_mask = mask
+         # Mask image
+         masked_image = image * (mask < 0.5)
+         # VAE encoding
+         masked_latent = compute_vae_encodings(masked_image, self.vae)
+         condition_latent = compute_vae_encodings(condition_image, self.vae)
+         mask_latent = torch.nn.functional.interpolate(mask, size=masked_latent.shape[-2:], mode="nearest")
++        person_height = masked_latent.shape[-2]
+         del image, mask, condition_image
++
++        pgs_enabled = pgs_runtime is not None and pgs_runtime.config.enabled
++        if pgs_enabled:
++            if not hasattr(pgs_runtime, "set_reference"):
++                raise TypeError("enabled pgs_runtime must provide set_reference(original_rgb)")
++            # Cache reference proportions from the original person, never garment.
++            pgs_runtime.set_reference(original_person_rgb)
++        else:
++            original_person_rgb = None
+         # Concatenate latents
+         masked_latent_concat = torch.cat([masked_latent, condition_latent], dim=concat_dim)
+         mask_latent_concat = torch.cat([mask_latent, torch.zeros_like(mask_latent)], dim=concat_dim)
+@@ -153,24 +175,75 @@ class CatVTONPipeline:
+         num_warmup_steps = (len(timesteps) - num_inference_steps * self.noise_scheduler.order)
+         with tqdm.tqdm(total=num_inference_steps) as progress_bar:
+             for i, t in enumerate(timesteps):
+-                # expand the latents if we are doing classifier free guidance
+-                non_inpainting_latent_model_input = (torch.cat([latents] * 2) if do_classifier_free_guidance else latents)
+-                non_inpainting_latent_model_input = self.noise_scheduler.scale_model_input(non_inpainting_latent_model_input, t)
+-                # prepare the input for the inpainting model
+-                inpainting_latent_model_input = torch.cat([non_inpainting_latent_model_input, mask_latent_concat, masked_latent_concat], dim=1)
+-                # predict the noise residual
+-                noise_pred= self.unet(
+-                    inpainting_latent_model_input,
+-                    t.to(self.device),
+-                    encoder_hidden_states=None, # FIXME
+-                    return_dict=False,
+-                )[0]
+-                # perform guidance
+-                if do_classifier_free_guidance:
+-                    noise_pred_uncond, noise_pred_text = noise_pred.chunk(2)
+-                    noise_pred = noise_pred_uncond + guidance_scale * (
+-                        noise_pred_text - noise_pred_uncond
+-                    )
++                do_pgs = pgs_enabled and pgs_runtime.config.should_correct(i)
++                if do_pgs:
++                    # Reconstruct x0 from this scheduler's configured prediction
++                    # type, decode only the person half, build the masked preview
++                    # (Eq. 8: I_hat = M * decoded + (1-M) * Ip), then correct x_t.
++                    # The denoiser is reevaluated at corrected x_t before DDIM.step.
++                    # Peak memory is bounded by the native per-block gradient
++                    # checkpointing enabled on the UNet and VAE decoder (see
++                    # load_catvton_pipeline); under no_grad it is inert, so the
++                    # plain denoising steps are unaffected. Recomputation in fp32
++                    # is deterministic; gradients are identical. No algorithm
++                    # change.
++                    with torch.enable_grad():
++                        latent_for_grad = latents.detach().requires_grad_(True)
++                        noise_pred = self._predict_noise(
++                            latent_for_grad, t, mask_latent_concat, masked_latent_concat,
++                            do_classifier_free_guidance, guidance_scale)
++                        pred_x0 = ddim_pred_original_sample(
++                            self.noise_scheduler, noise_pred, t, latent_for_grad)
++                        person_x0 = pred_x0.split(person_height, dim=concat_dim)[0]
++                        decoded = self.vae.decode(
++                            person_x0 / self.vae.config.scaling_factor).sample
++                        decoded_rgb = (decoded.float() / 2 + 0.5).clamp(0, 1)
++                        del pred_x0, person_x0, decoded
++                        # SpecPGSObjective expects (decoded_rgb, mask, original_rgb)
++                        # and builds the masked preview internally.
++                        # Fallback: plain objectives receive only decoded_rgb.
++                        is_spec = hasattr(pgs_runtime, '_ref_ratios')
++                        if is_spec:
++                            loss, valid_count, _ = pgs_runtime(
++                                decoded_rgb, person_edit_mask, original_person_rgb)
++                        else:
++                            result = pgs_runtime(decoded_rgb)
++                            if isinstance(result, tuple) and len(result) == 2:
++                                loss, valid_count = result
++                            else:
++                                loss, valid_count = result[0], result[1]
++                        del decoded_rgb
++                        if loss is not None and valid_count > 0:
++                            if pgs_runtime.config.correction_mask == "editable_person":
++                                correction_mask = torch.nn.functional.interpolate(
++                                    person_edit_mask.float(), size=masked_latent.shape[-2:], mode="nearest")
++                            else:
++                                correction_mask = torch.ones_like(mask_latent)
++                            latents, _ = normalized_masked_correction(
++                                latent_for_grad, loss,
++                                correction_mask,
++                                pgs_runtime.config.strength_at(i),
++                                epsilon=pgs_runtime.config.epsilon,
++                                person_height=person_height,
++                                person_first=True,
++                            )
++                        else:
++                            latents = latents.detach()
++                    # Release the correction-block autograd graph and any
++                    # intermediate activations promptly (the UNet+VAE+ViTPose
++                    # graph peaks ~7 GB on CPU). This is memory management
++                    # only; no algorithm change.
++                    del latent_for_grad
++                    if do_pgs:
++                        del noise_pred
++                        gc.collect()
++                    noise_pred = self._predict_noise(
++                        latents, t, mask_latent_concat, masked_latent_concat,
++                        do_classifier_free_guidance, guidance_scale)
++                else:
++                    noise_pred = self._predict_noise(
++                        latents, t, mask_latent_concat, masked_latent_concat,
++                        do_classifier_free_guidance, guidance_scale)
+                 # compute the previous noisy sample x_t -> x_t-1
+                 latents = self.noise_scheduler.step(
+                     noise_pred, t, latents, **extra_step_kwargs
+@@ -191,3 +264,19 @@ class CatVTONPipeline:
+         image = image.cpu().permute(0, 2, 3, 1).float().numpy()
+         image = numpy_to_pil(image)
+         return image
++
++    def _predict_noise(self, latents, timestep, mask_latent_concat,
++                       masked_latent_concat, do_classifier_free_guidance,
++                       guidance_scale):
++        """Run CatVTON denoiser and apply its existing classifier-free guidance."""
++        model_input = torch.cat([latents] * 2) if do_classifier_free_guidance else latents
++        model_input = self.noise_scheduler.scale_model_input(model_input, timestep)
++        model_input = torch.cat([model_input, mask_latent_concat, masked_latent_concat], dim=1)
++        noise_pred = self.unet(
++            model_input, timestep.to(self.device), encoder_hidden_states=None,
++            return_dict=False,
++        )[0]
++        if do_classifier_free_guidance:
++            noise_uncond, noise_cond = noise_pred.chunk(2)
++            noise_pred = noise_uncond + guidance_scale * (noise_cond - noise_uncond)
++        return noise_pred
+diff --git a/utils.py b/utils.py
+index 9e19809005ed976807bc64e01d07fe027e2b9037..cd4eeff93bd4389e886c1a269b506be73a05fa8d 100644
+--- a/utils.py
++++ b/utils.py
+@@ -220,15 +220,15 @@ def prepare_eval_data(dataset_root, dataset_name, is_pair=True):
+         data_root = os.path.join(dataset_root, "FARFETCH-1024")
+         cloth_image_paths = [
+             # TryOn
+-            "/home/chongzheng/Projects/hivton/Datasets/FARFETCH-1024/Images/women/Tops/Blouses/13732751/13732751-2.jpg",
+-            "/home/chongzheng/Projects/hivton/Datasets/FARFETCH-1024/Images/women/Tops/Hoodies/14661627/14661627-4.jpg",
+-            "/home/chongzheng/Projects/hivton/Datasets/FARFETCH-1024/Images/women/Tops/Vests & Tank Tops/16532697/16532697-4.jpg",
++            "Images/women/Tops/Blouses/13732751/13732751-2.jpg",
++            "Images/women/Tops/Hoodies/14661627/14661627-4.jpg",
++            "Images/women/Tops/Vests & Tank Tops/16532697/16532697-4.jpg",
+             "Images/men/Pants/Loose Fit Pants/14750720/14750720-6.jpg",
+             # Garment Transfer
+-            "/home/chongzheng/Projects/hivton/Datasets/FARFETCH-1024/Images/women/Tops/Shirts/10889688/10889688-3.jpg",
+-            "/home/chongzheng/Projects/hivton/Datasets/FARFETCH-1024/Images/women/Shorts/Leather & Faux Leather Shorts/20143338/20143338-1.jpg",
+-            "/home/chongzheng/Projects/hivton/Datasets/FARFETCH-1024/Images/women/Jackets/Blazers/15541224/15541224-2.jpg",
+-            "/home/chongzheng/Projects/hivton/Datasets/FARFETCH-1024/Images/men/Polo Shirts/Polo Shirts/17652415/17652415-0.jpg"
++            "Images/women/Tops/Shirts/10889688/10889688-3.jpg",
++            "Images/women/Shorts/Leather & Faux Leather Shorts/20143338/20143338-1.jpg",
++            "Images/women/Jackets/Blazers/15541224/15541224-2.jpg",
++            "Images/men/Polo Shirts/Polo Shirts/17652415/17652415-0.jpg"
+             
+             # "Images/men/Jackets/Hooded Jackets/12550261/12550261-1.jpg",
+             # "Images/men/Shirts/Shirts/15614589/15614589-4.jpg",
+@@ -238,15 +238,15 @@ def prepare_eval_data(dataset_root, dataset_name, is_pair=True):
+         ]
+         person_image_paths = [
+             # TryOn
+-            "/home/chongzheng/Projects/hivton/Datasets/FARFETCH-1024/Images/women/Tops/Blouses/13732751/13732751-0.jpg",
+-            "/home/chongzheng/Projects/hivton/Datasets/FARFETCH-1024/Images/women/Tops/Hoodies/14661627/14661627-2.jpg",
+-            "/home/chongzheng/Projects/hivton/Datasets/FARFETCH-1024/Images/women/Tops/Vests & Tank Tops/16532697/16532697-1.jpg",
++            "Images/women/Tops/Blouses/13732751/13732751-0.jpg",
++            "Images/women/Tops/Hoodies/14661627/14661627-2.jpg",
++            "Images/women/Tops/Vests & Tank Tops/16532697/16532697-1.jpg",
+             "Images/men/Pants/Loose Fit Pants/14750720/14750720-5.jpg",
+             # Garment Transfer
+-            "/home/chongzheng/Projects/hivton/Datasets/FARFETCH-1024/Images/women/Tops/Shirts/10889688/10889688-1.jpg",
+-            "/home/chongzheng/Projects/hivton/Datasets/FARFETCH-1024/Images/women/Shorts/Leather & Faux Leather Shorts/20143338/20143338-2.jpg",
+-            "/home/chongzheng/Projects/hivton/Datasets/FARFETCH-1024/Images/women/Jackets/Blazers/15541224/15541224-0.jpg",
+-            "/home/chongzheng/Projects/hivton/Datasets/FARFETCH-1024/Images/men/Polo Shirts/Polo Shirts/17652415/17652415-4.jpg",
++            "Images/women/Tops/Shirts/10889688/10889688-1.jpg",
++            "Images/women/Shorts/Leather & Faux Leather Shorts/20143338/20143338-2.jpg",
++            "Images/women/Jackets/Blazers/15541224/15541224-0.jpg",
++            "Images/men/Polo Shirts/Polo Shirts/17652415/17652415-4.jpg",
+             
+             # "Images/men/Jackets/Hooded Jackets/12550261/12550261-3.jpg",
+             # "Images/men/Shirts/Shirts/15614589/15614589-3.jpg",
+@@ -634,8 +634,10 @@ if __name__ == "__main__":
+         l_w, l_h = w // 8, h // 8
+         image = image.resize((l_w, l_h))
+         mask = Image.open(mask_path).convert("L").resize((l_w, l_h))
+-        image_pt = transforms.ToTensor()(image).unsqueeze(0).to("cuda")
+-        mask_pt = transforms.ToTensor()(mask).unsqueeze(0).to("cuda")
++        from models.device import resolve_device
++        device = resolve_device()
++        image_pt = transforms.ToTensor()(image).unsqueeze(0).to(device)
++        mask_pt = transforms.ToTensor()(mask).unsqueeze(0).to(device)
+         sobel_pt = sobel(image_pt, mask_pt, scale=1.0)
+         sobel_image = sobel_pt.squeeze().cpu().numpy()
+         sobel_image = Image.fromarray((sobel_image * 255).astype(np.uint8))
+@@ -654,9 +656,8 @@ if __name__ == "__main__":
+         os.makedirs(save_folder)
+     from data.utils import scan_files_in_dir
+ 
+-    for i in scan_files_in_dir(
+-        "/home/chongzheng/Projects/try-on-project/Datasets/VITONHD-1024/test/Images"
+-    ):
++    test_image_dir = os.environ.get("VITONHD_TEST_IMAGE_DIR", "data/VITON-HD/test/image")
++    for i in scan_files_in_dir(test_image_dir):
+         image_path = i.path
+ 
+         if i.path.endswith("-1.jpg"):
+diff --git a/tools/AUTOMASKER_SETUP.md b/tools/AUTOMASKER_SETUP.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..98ffdc454e9ca00f291b4b01d56fd12c45b61111
+--- /dev/null
++++ b/tools/AUTOMASKER_SETUP.md
+@@ -0,0 +1,56 @@
++# CatVTON AutoMasker export
++
++`automasker_batch.py` imports the CatVTON checkout's `model/cloth_masker.py` directly; it does not launch ComfyUI or alter the model implementation. It exports four grayscale PNGs per person image while retaining raw SCHP palette indices and DensePose part IDs.
++
++## Dataset and split naming
++
++The local dataset root is `data/VTON-HD` (upstream project name VITON-HD), with person images at `train/image/` and `test/image/`. The pair lists are `train_pairs.txt` (11,647 pairs) and `test_pairs.txt` (2,032 pairs). Real sample loading has been checked at 1024x768. AutoMasker execution remains dependent on compatible SCHP/DensePose runtime dependencies; model checkpoint files are present under `checkpoints/CatVTON/`.
++
++Use the actual split name. The exporter accepts `train`, `test`, and `val`, and requires `--output-dir` to end in the same split name. It never maps `val` to `test`. Dataset download instructions and terms are in the [official VITON-HD README](https://github.com/shadow2496/VITON-HD#dataset); download/confirmation is manual.
++
++## Required model files
++
++Pass a `--models` directory with this layout:
++
++```text
++models/AutoMasker/
++  DensePose/densepose_rcnn_R_50_FPN_s1x.yaml
++  DensePose/Base-DensePose-RCNN-FPN.yaml
++  DensePose/model_final_162be9.pkl
++  SCHP/exp-schp-201908261155-lip.pth
++  SCHP/exp-schp-201908301523-atr.pth
++```
++
++The two SCHP checkpoints are documented by the included SCHP README and link to its [LIP checkpoint](https://drive.google.com/file/d/1k4dllHpu0bdx38J7H28rVVLpU-kOHmnH/view?usp=sharing) and [ATR checkpoint](https://drive.google.com/file/d/1ruJg4lqR_jgQPj-9K0PP-L2vJERYOxLP/view?usp=sharing). DensePose uses the R50 FPN s1x model (model id 165712039) at [model_final_162be9.pkl](https://dl.fbaipublicfiles.com/densepose/densepose_rcnn_R_50_FPN_s1x/165712039/model_final_162be9.pkl). Copy both `densepose_rcnn_R_50_FPN_s1x.yaml` and `Base-DensePose-RCNN-FPN.yaml` from `model/SCHP/mhp_extension/detectron2/projects/DensePose/configs/` into the model directory. The child YAML names the base file with `_BASE_`; Detectron2 resolves that path relative to the YAML file, not from an installed package search path. The exporter now checks for both YAML files before constructing AutoMasker.
++
++No model files are downloaded by the exporter. The two YAML files and all three checkpoint files are present under `checkpoints/CatVTON/`. SCHP checkpoint sizes and hashes, and the DensePose checkpoint size/hash, match the local Hugging Face snapshot metadata. This confirms file identity/completeness against that manifest, not runtime usability. The current ARM64 environment lacks Detectron2/MMCV and cannot build SCHP's CUDA-only extension; verify matching compiled dependencies on the target NVIDIA Linux system before inference.
++
++## Export behavior
++
++- M0 is binary: 255 editable, 0 protected.
++- SCHP LIP labels are integer IDs 0–19; ATR labels are 0–17. Palette mode is read from its stored index array, never converted to grayscale.
++- DensePose labels are integer part IDs 0–24, including background 0.
++- The default expected person image dimensions are width 768, height 1024. Each output is checked against the input size before and after writing.
++- A bad dimension, missing output, invalid label value, or failed inference is logged with the image ID and counted as a failure. Any failure makes the process exit nonzero. M0 accepts only values 0/1/255 before encoding 0/255. DensePose now raises on empty extraction; it does not create a fabricated zero map or 1x1 placeholder.
++- `--limit` selects the first N lexically sorted image paths for a smoke test. `--resume` skips only when all four existing PNGs pass dimension, format, binary/range, and completeness validation. Invalid or partial sets are regenerated.
++- The exporter preserves relative subdirectories and image stems, changing only the output extension to `.png`.
++
++Example: process five existing training images to `data/derived/train/`:
++
++```bash
++python catvtoncode/Comfyui-CatVTON/tools/automasker_batch.py \
++  --input-dir /path/to/VITON-HD/train/image \
++  --output-dir data/derived/train \
++  --split train \
++  --models /path/to/models/AutoMasker \
++  --device auto \
++  --mask-type upper \
++  --limit 5 \
++  --resume
++```
++
++For test, use `--input-dir /path/to/VITON-HD/test/image --output-dir data/derived/test --split test`. Review all four outputs for the smoke-test IDs before removing `--limit` to process the split. Existing outputs are retained only when `--resume` validates all four; without `--resume`, outputs for processed IDs are overwritten.
++
++## Current readiness
++
++Synthetic serialization/resume tests cover palette indices, M0 polarity, DensePose labels, dimensions, relative IDs, missing outputs, invalid/partial output sets, and empty DensePose detections. Full dataset integrity validation passed. No real AutoMasker inference has been run. The checkpoint files and dataset are available, but this Mac environment lacks Detectron2/DensePose runtime support and SCHP requires a CUDA extension, so the real smoke test remains blocked locally.
+diff --git a/tools/automasker_batch.py b/tools/automasker_batch.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2f7a77ab11811428f0753890a52878de48c084c8
+--- /dev/null
++++ b/tools/automasker_batch.py
+@@ -0,0 +1,349 @@
++#!/usr/bin/env python3
++"""Standalone CatVTON AutoMasker batch export (no ComfyUI runtime required)."""
++from __future__ import annotations
++
++import argparse
++import importlib
++import json
++import os
++import re
++import resource
++import subprocess
++import sys
++import tempfile
++import time
++from pathlib import Path
++
++import numpy as np
++from PIL import Image
++PROJECT_ROOT = Path(__file__).resolve().parents[3]
++if str(PROJECT_ROOT) not in sys.path:
++    sys.path.insert(0, str(PROJECT_ROOT))
++from models.device import resolve_device
++
++
++OUTPUTS = (
++    ("automasker_M0", "mask"),
++    ("schp/lip", "schp_lip"),
++    ("schp/atr", "schp_atr"),
++    ("densepose", "densepose"),
++)
++SCHP_MAX_IDS = {"schp_lip": 19, "schp_atr": 17}
++
++
++def output_paths(destination: Path, relative_path: Path) -> dict[str, Path]:
++    png_path = relative_path.with_suffix(".png")
++    return {key: destination / folder / png_path for folder, key in OUTPUTS}
++
++
++def _indexed_pixels(image: Image.Image, key: str, expected_size: tuple[int, int]) -> np.ndarray:
++    """Read label IDs from image storage without palette-to-grayscale conversion."""
++    width, height = expected_size
++    if image.size != expected_size:
++        raise ValueError(f"{key}: image size {image.size} does not match input {expected_size}")
++    if image.mode not in {"P", "L", "I", "I;16", "I;16B", "I;16L"}:
++        raise ValueError(f"{key}: unsupported label image mode {image.mode!r}; expected indexed/integer pixels")
++
++    # For mode P, np.asarray returns the stored palette indices, not palette colors.
++    pixels = np.asarray(image)
++    if pixels.shape != (height, width) or not np.issubdtype(pixels.dtype, np.integer):
++        raise ValueError(f"{key}: expected a 2D integer label array, got {pixels.shape} {pixels.dtype}")
++    return pixels
++
++
++def serialize_output(image: Image.Image, key: str, expected_size: tuple[int, int]) -> Image.Image:
++    """Validate and encode one AutoMasker result as an 8-bit grayscale PNG image."""
++    pixels = _indexed_pixels(image, key, expected_size)
++    if key == "mask":
++        values = set(np.unique(pixels).tolist())
++        if not values.issubset({0, 1, 255}):
++            raise ValueError(f"{key}: expected binary values in {{0,1,255}}, got {sorted(values)[:10]}")
++        pixels = np.where(pixels > 0, 255, 0).astype(np.uint8)
++    elif key == "schp_lip":
++        if pixels.min(initial=0) < 0 or pixels.max(initial=0) > 19:
++            raise ValueError(f"{key}: expected raw SCHP LIP class IDs in [0,19]")
++        pixels = pixels.astype(np.uint8, copy=False)
++    elif key == "schp_atr":
++        if pixels.min(initial=0) < 0 or pixels.max(initial=0) > 17:
++            raise ValueError(f"{key}: expected raw SCHP ATR class IDs in [0,17]")
++        pixels = pixels.astype(np.uint8, copy=False)
++    elif key == "densepose":
++        if pixels.min(initial=0) < 0 or pixels.max(initial=0) > 24:
++            raise ValueError(f"{key}: expected raw DensePose part IDs in [0,24]")
++        pixels = pixels.astype(np.uint8, copy=False)
++    else:
++        raise ValueError(f"unknown AutoMasker output key {key!r}")
++    return Image.fromarray(pixels, mode="L")
++
++
++def validate_saved_output(path: Path, key: str, expected_size: tuple[int, int]) -> tuple[int, int]:
++    """Validate a serialized output and return its observed label range."""
++    if not path.is_file():
++        raise ValueError(f"missing output file: {path}")
++    with Image.open(path) as saved:
++        if saved.format != "PNG":
++            raise ValueError(f"{path}: expected PNG, got {saved.format}")
++        pixels = _indexed_pixels(saved, key, expected_size)
++        lo, hi = int(pixels.min()), int(pixels.max())
++        if key == "mask":
++            if not set(np.unique(pixels)).issubset({0, 255}):
++                raise ValueError(f"{path}: M0 must contain only 0 and 255")
++        else:
++            max_id = SCHP_MAX_IDS.get(key, 24)
++            if lo < 0 or hi > max_id:
++                raise ValueError(f"{path}: {key} values outside [0,{max_id}]")
++        return lo, hi
++
++
++def outputs_are_valid(destination: Path, relative_path: Path, image_size: tuple[int, int]) -> tuple[bool, str]:
++    paths = output_paths(destination, relative_path)
++    try:
++        for key, path in paths.items():
++            validate_saved_output(path, key, image_size)
++    except (OSError, ValueError) as exc:
++        return False, str(exc)
++    return True, "all four outputs validated"
++
++
++def save_result_outputs(result: dict, image_size: tuple[int, int], destination: Path, relative_path: Path,
++                        preserve_valid: bool = True) -> dict[str, tuple[Path, int, int]]:
++    """Save, reopen, and validate each map, preserving relative path and image ID."""
++    paths = output_paths(destination, relative_path)
++    reports = {}
++    for folder, key in OUTPUTS:
++        if key not in result:
++            raise ValueError(f"AutoMasker result is missing required output {key!r}")
++        encoded = serialize_output(result[key], key, image_size)
++        output_path = paths[key]
++        output_path.parent.mkdir(parents=True, exist_ok=True)
++        if preserve_valid:
++            try:
++                validate_saved_output(output_path, key, image_size)
++                reports[key] = (output_path, *validate_saved_output(output_path, key, image_size))
++                continue
++            except (OSError, ValueError):
++                pass
++        with tempfile.NamedTemporaryFile(dir=output_path.parent, suffix=".png", delete=False) as tmp:
++            temporary_path = Path(tmp.name)
++        try:
++            encoded.save(temporary_path, format="PNG")
++            validate_saved_output(temporary_path, key, image_size)
++            os.replace(temporary_path, output_path)
++        finally:
++            temporary_path.unlink(missing_ok=True)
++        lo, hi = validate_saved_output(output_path, key, image_size)
++        reports[key] = (output_path, lo, hi)
++    if len(reports) != len(OUTPUTS):
++        raise ValueError(f"expected {len(OUTPUTS)} output types, saved {len(reports)}")
++    return reports
++
++
++def load_automasker(source_root: Path):
++    # Load the checked-in node as a regular package despite its hyphenated folder name.
++    package_name = "catvton_standalone"
++    package = type(sys)(package_name)
++    package.__path__ = [str(source_root)]
++    sys.modules[package_name] = package
++    return importlib.import_module(f"{package_name}.model.cloth_masker").AutoMasker
++
++
++def run_densepose_worker(worker_python: Path, worker_script: Path, manifest_path: Path,
++                         models: Path, project_root: Path) -> subprocess.CompletedProcess:
++    """Run official DensePose v0.6 in its isolated x86_64 CPU environment."""
++    if not worker_python.is_file():
++        raise RuntimeError(f"DensePose Python executable not found: {worker_python}")
++    if not worker_script.is_file():
++        raise RuntimeError(f"DensePose worker script not found: {worker_script}")
++    command = ["arch", "-x86_64", str(worker_python), str(worker_script),
++               "--manifest", str(manifest_path), "--models", str(models)]
++    try:
++        process = subprocess.Popen(command, cwd=project_root, text=True, stdout=subprocess.PIPE,
++                                   stderr=subprocess.STDOUT, bufsize=1)
++    except OSError as exc:
++        raise RuntimeError(f"DensePose subprocess could not start: {exc}") from exc
++    lines = []
++    assert process.stdout is not None
++    for line in process.stdout:
++        print(line, end="", flush=True)
++        lines.append(line)
++    return_code = process.wait()
++    completed = subprocess.CompletedProcess(command, return_code, "".join(lines), "")
++    if return_code:
++        details = (completed.stdout or "no worker output").strip().replace("\n", " | ")
++        raise RuntimeError(f"DensePose subprocess failed (exit {completed.returncode}): {details}")
++    return completed
++
++
++def _valid_densepose_map(path: Path, size: tuple[int, int]) -> bool:
++    try:
++        validate_saved_output(path, "densepose", size)
++        return True
++    except (OSError, ValueError):
++        return False
++
++
++def main():
++    run_started = time.perf_counter()
++    p = argparse.ArgumentParser(description=__doc__)
++    p.add_argument("--input-dir", "--input", dest="input_dir", type=Path, required=True,
++                   help="Directory containing person images for this split")
++    p.add_argument("--output-dir", type=Path, required=True,
++                   help="Split output directory, e.g. data/derived/train")
++    p.add_argument("--models", type=Path, required=True, help="Folder containing DensePose/ and SCHP/ checkpoints")
++    p.add_argument("--densepose-python", type=Path,
++                   default=Path("/Users/sharo2/opt/anaconda3/envs/propvton-densepose-v06-x86_64/bin/python"),
++                   help="Python executable for the isolated Rosetta Detectron2/DensePose v0.6 environment")
++    p.add_argument("--densepose-worker", type=Path,
++                   default=Path(__file__).with_name("densepose_cpu_worker.py"),
++                   help="Project-owned DensePose CPU subprocess worker")
++    p.add_argument("--split", choices=["train", "test", "val"], required=True,
++                   help="Actual source split name; output-dir must end with this name")
++    p.add_argument("--limit", type=int, help="Process only the first N sorted images (smoke tests)")
++    p.add_argument("--resume", action="store_true", help="Skip a sample only when all four existing outputs validate")
++    p.add_argument("--width", type=int, default=768, help="Expected input width (VITON-HD: 768)")
++    p.add_argument("--height", type=int, default=1024, help="Expected input height (VITON-HD: 1024)")
++    p.add_argument("--mask-type", choices=["upper", "lower", "overall", "inner", "outer"], default="upper")
++    p.add_argument("--device", default="auto", help="auto (MPS, CUDA, CPU), mps, cuda, or cpu")
++    args = p.parse_args()
++
++    if args.limit is not None and args.limit <= 0:
++        p.error("--limit must be a positive integer")
++    if args.width <= 0 or args.height <= 0:
++        p.error("--width and --height must be positive")
++    if args.output_dir.name != args.split:
++        p.error(f"--output-dir must end in the selected split name {args.split!r}")
++    if not args.input_dir.is_dir():
++        raise SystemExit(f"Input directory does not exist: {args.input_dir}")
++
++    required = [args.models / "DensePose/densepose_rcnn_R_50_FPN_s1x.yaml",
++                args.models / "DensePose/Base-DensePose-RCNN-FPN.yaml",
++                args.models / "DensePose/model_final_162be9.pkl",
++                args.models / "SCHP/exp-schp-201908301523-atr.pth",
++                args.models / "SCHP/exp-schp-201908261155-lip.pth"]
++    missing = [str(f) for f in required if not f.is_file()]
++    if missing:
++        raise SystemExit("Missing required CatVTON models/configs:\n" + "\n".join(missing))
++
++    source_root = Path(__file__).resolve().parents[1]
++    try:
++        device = resolve_device(args.device)
++    except RuntimeError as exc:
++        raise SystemExit(str(exc)) from exc
++    AutoMasker = load_automasker(source_root)
++    from_module = importlib.import_module(f"{AutoMasker.__module__.rsplit('.', 1)[0]}.SCHP")
++    SCHP = from_module.SCHP
++    lip_model = SCHP(str(args.models / "SCHP/exp-schp-201908261155-lip.pth"), device)
++    atr_model = SCHP(str(args.models / "SCHP/exp-schp-201908301523-atr.pth"), device)
++    files = sorted(f for f in args.input_dir.rglob("*") if f.suffix.lower() in {".png", ".jpg", ".jpeg"})
++    if args.limit is not None:
++        files = files[:args.limit]
++    if not files:
++        raise SystemExit(f"No person images found under {args.input_dir}")
++
++    expected_size = (args.width, args.height)
++    selected = []
++    for image_path in files:
++        relative_path = image_path.relative_to(args.input_dir).with_suffix(".png")
++        with Image.open(image_path) as im:
++            if im.size != expected_size:
++                raise SystemExit(f"{image_path}: expected dimensions {expected_size}, got {im.size}")
++        selected.append((image_path, relative_path))
++
++    # Generate only missing/invalid DensePose maps. Valid existing raw maps,
++    # including the already validated three samples, are reused in place.
++    missing_densepose = []
++    for image_path, relative_path in selected:
++        target = output_paths(args.output_dir, relative_path)["densepose"]
++        if not _valid_densepose_map(target, expected_size):
++            missing_densepose.append((image_path, relative_path, target))
++    densepose_seconds = []
++    if missing_densepose:
++        with tempfile.TemporaryDirectory(prefix="propvton-dp-") as temp_dir:
++            manifest = []
++            for image_path, relative_path, target in missing_densepose:
++                target.parent.mkdir(parents=True, exist_ok=True)
++                manifest.append({"input": str(image_path.resolve()), "output": str(target.resolve())})
++            manifest_path = Path(temp_dir) / "manifest.json"
++            manifest_path.write_text(json.dumps(manifest, indent=2))
++            try:
++                worker_result = run_densepose_worker(
++                    args.densepose_python.expanduser(), args.densepose_worker.resolve(),
++                    manifest_path, (args.models / "DensePose").resolve(), PROJECT_ROOT)
++            except RuntimeError as exc:
++                raise SystemExit(str(exc)) from exc
++            densepose_seconds.extend(float(value) for
++                                     value in re.findall(r"DENSEPOSE_OK .*? seconds=([0-9.]+)", worker_result.stdout))
++            for image_path, relative_path, target in missing_densepose:
++                if not _valid_densepose_map(target, expected_size):
++                    raise SystemExit(f"DensePose worker did not produce a valid map for {relative_path}")
++
++    failures = 0
++    failed_records = []
++    skipped = 0
++    succeeded = 0
++    schp_lip_seconds = 0.0
++    schp_atr_seconds = 0.0
++    mask_seconds = 0.0
++    lip_calls = atr_calls = mask_calls = 0
++    for index, (image_path, rel) in enumerate(selected, start=1):
++        image_id = image_path.stem
++        try:
++            with Image.open(image_path) as im:
++                image = im.convert("RGB")
++            if image.size != expected_size:
++                raise ValueError(f"input dimensions {image.size}, expected {expected_size} (W,H)")
++            if args.resume:
++                valid, reason = outputs_are_valid(args.output_dir, rel, expected_size)
++                if valid:
++                    skipped += 1
++                    print(f"PROGRESS {index}/{len(selected)} SKIP image_id={image_id} split={args.split}: {reason}", flush=True)
++                    continue
++                print(f"RESUME image_id={image_id}: regenerating incomplete/invalid outputs: {reason}", flush=True)
++            start = time.perf_counter()
++            lip = lip_model(image)
++            schp_lip_seconds += time.perf_counter() - start
++            lip_calls += 1
++            start = time.perf_counter()
++            atr = atr_model(image)
++            schp_atr_seconds += time.perf_counter() - start
++            atr_calls += 1
++            dense_path = output_paths(args.output_dir, rel)["densepose"]
++            with Image.open(dense_path) as dense_image:
++                dense = dense_image.copy()
++            start = time.perf_counter()
++            mask = AutoMasker.cloth_agnostic_mask(dense, lip, atr, part=args.mask_type)
++            mask_seconds += time.perf_counter() - start
++            mask_calls += 1
++            result = {"mask": mask, "schp_lip": lip, "schp_atr": atr, "densepose": dense}
++            reports = save_result_outputs(result, image.size, args.output_dir, rel, preserve_valid=True)
++            succeeded += 1
++            print(f"PROGRESS {index}/{len(selected)} OK image_id={image_id} split={args.split} size={image.width}x{image.height}", flush=True)
++            for key, (path, lo, hi) in reports.items():
++                values = np.unique(np.asarray(Image.open(path))).tolist()
++                print(f"  {key}: path={path} dimensions={image.height}x{image.width} "
++                      f"range=[{lo},{hi}] labels={values} dtype=uint8")
++        except Exception as exc:
++            failures += 1
++            failed_records.append((image_id, f"{type(exc).__name__}: {exc}"))
++            print(f"FAILED image_id={image_id} input={image_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
++            break
++
++    print(f"TIMING device={device} "
++          f"schp_lip_count={lip_calls} schp_lip_total={schp_lip_seconds:.3f}s "
++          f"schp_lip_avg={schp_lip_seconds/max(lip_calls,1):.3f}s "
++          f"schp_atr_count={atr_calls} schp_atr_total={schp_atr_seconds:.3f}s "
++          f"schp_atr_avg={schp_atr_seconds/max(atr_calls,1):.3f}s "
++          f"densepose_count={len(densepose_seconds)} densepose_total={sum(densepose_seconds):.3f}s "
++          f"densepose_avg={sum(densepose_seconds)/max(len(densepose_seconds),1):.3f}s "
++          f"mask_count={mask_calls} mask_total={mask_seconds:.3f}s "
++          f"mask_avg={mask_seconds/max(mask_calls,1):.3f}s")
++    peak_rss_gib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 ** 3)
++    print(f"SUMMARY split={args.split} selected={len(selected)} generated={succeeded} resumed={skipped} failed={failures} "
++          f"failed_records={failed_records} peak_rss_gib={peak_rss_gib:.3f} "
++          f"elapsed_total_s={time.perf_counter()-run_started:.3f}", flush=True)
++    if failures:
++        raise SystemExit(1)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tools/densepose_cpu_worker.py b/tools/densepose_cpu_worker.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e620138e5b17c0dfa023cb0ec170267b36c85f66
+--- /dev/null
++++ b/tools/densepose_cpu_worker.py
+@@ -0,0 +1,168 @@
++#!/usr/bin/env python3
++"""Run official DensePose v0.6 CPU inference in the isolated Rosetta env."""
++from __future__ import annotations
++
++import argparse
++import json
++import os
++import platform
++import resource
++import sys
++import tempfile
++import time
++from pathlib import Path
++
++import cv2
++import numpy as np
++import torch
++from PIL import Image
++from detectron2.checkpoint import DetectionCheckpointer
++from detectron2.config import get_cfg
++from detectron2.data.detection_utils import read_image
++from detectron2.engine.defaults import DefaultPredictor
++from densepose import add_densepose_config
++from densepose.vis.base import CompoundVisualizer
++from densepose.vis.densepose_results import DensePoseResultsFineSegmentationVisualizer
++from densepose.vis.extractor import CompoundExtractor, create_extractor
++
++
++def build_predictor(config_file: Path, checkpoint: Path):
++    cfg = get_cfg()
++    add_densepose_config(cfg)
++    cfg.merge_from_file(str(config_file))
++    cfg.MODEL.WEIGHTS = str(checkpoint)
++    cfg.MODEL.DEVICE = "cpu"
++    cfg.MODEL.ROI_HEADS.SCORE_THRESH_TEST = 0.8
++    cfg.freeze()
++
++    load_report = {}
++    original_load_model = DetectionCheckpointer._load_model
++
++    def capture_load_report(self, checkpoint_data):
++        incompatible = original_load_model(self, checkpoint_data)
++        load_report["missing_keys"] = list(incompatible.missing_keys)
++        load_report["unexpected_keys"] = list(incompatible.unexpected_keys)
++        return incompatible
++
++    DetectionCheckpointer._load_model = capture_load_report
++    try:
++        predictor = DefaultPredictor(cfg)
++    finally:
++        DetectionCheckpointer._load_model = original_load_model
++    if load_report.get("missing_keys") or load_report.get("unexpected_keys"):
++        raise RuntimeError(f"DensePose checkpoint incompatibility: {load_report}")
++
++    visualizer = DensePoseResultsFineSegmentationVisualizer(
++        cfg=cfg, texture_atlas=None, texture_atlases_dict=None, alpha=1.0
++    )
++    extractor = CompoundExtractor([create_extractor(visualizer)])
++    return predictor, extractor, load_report
++
++
++def infer_raw_part_ids(predictor, extractor, image_path: Path) -> tuple[np.ndarray, float]:
++    with Image.open(image_path) as original:
++        if original.size != (768, 1024):
++            raise ValueError(f"expected 768x1024 input, got {original.size}: {image_path}")
++    image = read_image(str(image_path), format="BGR")
++    if max(image.shape) > 1024:
++        scale = 1024 / max(image.shape)
++        image = cv2.resize(image, (int(image.shape[1] * scale), int(image.shape[0] * scale)))
++
++    start = time.perf_counter()
++    with torch.no_grad():
++        instances = predictor(image)["instances"]
++    elapsed = time.perf_counter() - start
++
++    extracted = extractor(instances)
++    if not extracted or extracted[0] is None:
++        raise RuntimeError("DensePose produced no person detections")
++    results, boxes = extracted[0]
++    if results is None or boxes is None or len(results) == 0:
++        raise RuntimeError("DensePose extractor returned no usable result")
++
++    # Match the original CatVTON DensePose wrapper: select its first detection,
++    # place the extracted fine segmentation labels in the person bounding box,
++    # and leave pixels outside that box as background ID 0.
++    result = np.zeros(image.shape[:2], dtype=np.uint8)
++    x, y, width, height = [int(value) for value in boxes[0].cpu().numpy()]
++    labels = results[0].labels.detach().cpu().numpy()
++    if labels.shape != (height, width):
++        raise RuntimeError(
++            f"DensePose label shape {labels.shape} does not match predicted box {(height, width)}"
++        )
++    if x < 0 or y < 0 or x + width > result.shape[1] or y + height > result.shape[0]:
++        raise RuntimeError(f"DensePose returned an out-of-image box {(x, y, width, height)}")
++    result[y : y + height, x : x + width] = labels.astype(np.uint8, copy=False)
++    if result.shape != (1024, 768) or result.max(initial=0) > 24 or not np.any(result):
++        raise RuntimeError("DensePose produced an empty, invalid, or incorrectly sized label map")
++    return result, elapsed
++
++
++def main() -> int:
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--manifest", type=Path, required=True,
++                        help="JSON array of {input, output} records")
++    parser.add_argument("--models", type=Path, required=True,
++                        help="CatVTON DensePose checkpoint/config directory")
++    args = parser.parse_args()
++    if platform.machine().lower() not in {"x86_64", "amd64"}:
++        raise SystemExit(f"DensePose worker must run as x86_64 under Rosetta; got {platform.machine()}")
++    if torch.cuda.is_available():
++        raise SystemExit("CPU worker unexpectedly reports CUDA available")
++
++    model_dir = args.models.resolve()
++    config = model_dir / "densepose_rcnn_R_50_FPN_s1x.yaml"
++    checkpoint = model_dir / "model_final_162be9.pkl"
++    for required in (config, model_dir / "Base-DensePose-RCNN-FPN.yaml", checkpoint):
++        if not required.is_file():
++            raise SystemExit(f"Required DensePose file missing: {required}")
++    records = json.loads(args.manifest.read_text())
++    if not isinstance(records, list) or not records:
++        raise SystemExit("DensePose manifest must be a non-empty JSON array")
++
++    predictor, extractor, report = build_predictor(config, checkpoint)
++    print(f"DENSEPOSE_MODEL_READY arch={platform.machine()} device=cpu checkpoint={checkpoint} "
++          f"missing_keys={len(report['missing_keys'])} unexpected_keys={len(report['unexpected_keys'])}", flush=True)
++    failures = 0
++    for index, record in enumerate(records, start=1):
++        source = Path(record["input"])
++        target = Path(record["output"])
++        try:
++            if target.exists():
++                try:
++                    with Image.open(target) as existing:
++                        existing_array = np.asarray(existing)
++                        if (existing.format == "PNG" and existing.mode == "L"
++                                and existing.size == (768, 1024)
++                                and existing_array.dtype == np.uint8
++                                and existing_array.max(initial=0) <= 24
++                                and np.any(existing_array)):
++                            print(f"DENSEPOSE_REUSE id={source.stem} output={target}", flush=True)
++                            continue
++                except (OSError, ValueError):
++                    pass
++            labels, elapsed = infer_raw_part_ids(predictor, extractor, source)
++            target.parent.mkdir(parents=True, exist_ok=True)
++            with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".png", delete=False) as tmp:
++                temporary_path = Path(tmp.name)
++            try:
++                Image.fromarray(labels, mode="L").save(temporary_path, format="PNG")
++                os.replace(temporary_path, target)
++            finally:
++                temporary_path.unlink(missing_ok=True)
++            print(f"DENSEPOSE_OK id={source.stem} output={target} dimensions=768x1024 "
++                  f"range={int(labels.min())}:{int(labels.max())} "
++                  f"labels={np.unique(labels).tolist()} foreground={int(np.count_nonzero(labels))} "
++                  f"seconds={elapsed:.3f} progress={index}/{len(records)}", flush=True)
++        except Exception as exc:
++            failures += 1
++            print(f"DENSEPOSE_FAILED id={source.stem} input={source} "
++                  f"error={type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
++            break
++    peak_rss_gib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 ** 3)
++    print(f"DENSEPOSE_SUMMARY requested={len(records)} failed={failures} peak_rss_gib={peak_rss_gib:.3f}", flush=True)
++    return 1 if failures else 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

@@ -81,12 +81,14 @@ fp32, paste-back on).
 
 ## 3. Requirements and setup
 
-### 3.1 Clone (with submodules)
+### 3.1 Clone
 ```bash
-git clone --recursive https://github.com/sharostack/DEEPLEARNING.git
-cd DEEPLEARNING
-# If you cloned without --recursive:
-git submodule update --init --recursive
+git clone https://github.com/sanya28wd/PropVTON-BAMNet.git
+cd PropVTON-BAMNet/PropVTON-Pipeline
+# CatVTON and third_party/ are vendored here (no submodules). Verify that CatVTON
+# carries PropVTON's modifications (PGS hook, local VAE, CPU/MPS fixes), which
+# A, B and C all require. Safe and read-only with --check; see patches/README.md.
+bash scripts/setup_catvton_patch.sh --check
 ```
 
 ### 3.2 Python environment
