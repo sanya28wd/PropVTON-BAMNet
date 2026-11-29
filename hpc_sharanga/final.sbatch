@@ -7,12 +7,11 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
 #SBATCH --time=06:00:00
-#SBATCH --output=/scratch/shivang/incidentdesk/bamnet-final-20261128-01/logs/slurm-%j.out
-#SBATCH --error=/scratch/shivang/incidentdesk/bamnet-final-20261128-01/logs/slurm-%j.err
+#SBATCH --output=/scratch/YOUR_USER/propvton/bamnet-final-20261128-01/logs/slurm-%j.out
+#SBATCH --error=/scratch/YOUR_USER/propvton/bamnet-final-20261128-01/logs/slurm-%j.err
 
 set -euo pipefail
-source /scratch/shivang/incidentdesk/p04/code/env.sh
-RUN=/scratch/shivang/incidentdesk/bamnet-final-20261128-01
+RUN=/scratch/YOUR_USER/propvton/bamnet-final-20261128-01
 PY="$RUN/env/bin/python"
 export PYTHONPATH="$RUN/code"
 export PYTHONUNBUFFERED=1

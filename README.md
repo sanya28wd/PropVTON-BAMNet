@@ -10,7 +10,7 @@ BAM-Net refines the editable mask used by a virtual try-on pipeline. Given a per
 | :---: | :---: | :---: | :---: |
 | **0.9645** | **0.8664** | **4,064** | **14.35 million** |
 
-[Results](#results-on-official-inputs) · [How it works](#how-it-works) · [Setup](#setup) · [Checkpoints and downloads](#checkpoints-and-downloads) · [Reproduce](#reproduce-the-final-run) · [Project status](#project-status)
+[In plain words](#in-plain-words) · [Results](#results-on-official-inputs) · [How it works](#how-it-works) · [CatVTON pilot](#preliminary-catvton-check-4-pairs) · [Setup](#setup) · [Checkpoints and downloads](#checkpoints-and-downloads) · [Reproduce](#reproduce-the-final-run) · [Project status](#project-status)
 
 ## Why refine the mask?
 
@@ -21,6 +21,18 @@ The target garment matters. A long-sleeve shirt needs more arm coverage than a s
 ![Official-input validation: person, garment, initial mask, target, refined mask, and pixel errors](outputs/eval/bamnet_hpc_final_20261128_01/random_samples.png)
 
 *Each row shows a validation example. Red overlays are the initial AutoMasker region; green is the constructed target; yellow is BAM-Net's final mask. The error column shows correct editable pixels in white, extra predicted pixels in red, and missed pixels in blue. These are mask predictions, not generated try-on images.*
+
+### In plain words
+
+CatVTON, the try-on model, only repaints pixels inside a mask: **white = may change, black = keep**. Its built-in AutoMasker draws a deliberately large mask (`M0`) that covers the current top, both whole arms and the neck. Anything inside that mask is redrawn from noise by the diffusion model, so arms and shoulders can come back slightly thinner or wider, and the person's body proportions drift.
+
+BAM-Net shrinks `M0` to what the *new* garment actually needs. If the new garment is sleeveless, the arms do not need repainting, so they leave the mask. If it has long sleeves, the arms stay in. CatVTON stays frozen; only the mask it receives changes.
+
+| | Before: AutoMasker `M0` | After: BAM-Net `M` |
+| --- | --- | --- |
+| What is editable | current top, both whole arms, neck, wide border | current top + only the arm area the new sleeves cover |
+| Depends on the new garment? | No | Yes |
+| Average size | 100% | ≈70% of `M0` |
 
 ## How it works
 
@@ -48,6 +60,44 @@ flowchart LR
 
 The network operates at **512 × 384 pixels (height × width)**. Its input is ordered as person RGB, skeleton RGB, garment RGB, garment mask, and initial mask: `3 + 3 + 3 + 1 + 1 = 11` channels. RGB inputs use ImageNet normalization. The protected mask `P` is used for target construction and output gating; it is not an additional network input.
 
+![The five inputs for one validation person: photo, DWPose skeleton, garment photo, garment mask, AutoMasker mask](assets/inputs.png)
+
+*The 11 input channels for validation person `12360_00`: person RGB (3), skeleton RGB (3), garment RGB (3), garment mask (1), AutoMasker `M0` (1).*
+
+### Inside the network
+
+BAM-Net is a U-Net with an ImageNet-pretrained ResNet-18 encoder (`segmentation_models_pytorch`). The encoder shrinks the input step by step to recognise *what* is in it; the decoder grows it back to say *where*. Skip connections copy the encoder's fine detail across, so mask edges stay sharp.
+
+```mermaid
+flowchart LR
+    I["Input<br/>11 × 512×384"] --> E1["ResNet-18 stem<br/>64 × 256×192"]
+    E1 --> E2["layer1<br/>64 × 128×96"]
+    E2 --> E3["layer2<br/>128 × 64×48"]
+    E3 --> E4["layer3<br/>256 × 32×24"]
+    E4 --> E5["layer4<br/>512 × 16×12"]
+    E5 --> D1["decoder<br/>256 × 32×24"]
+    D1 --> D2["decoder<br/>128 × 64×48"]
+    D2 --> D3["decoder<br/>64 × 128×96"]
+    D3 --> D4["decoder<br/>32 × 256×192"]
+    D4 --> D5["decoder + head<br/>1 × 512×384 logits"]
+    E4 -. skip .-> D1
+    E3 -. skip .-> D2
+    E2 -. skip .-> D3
+    E1 -. skip .-> D4
+    classDef enc fill:#e7f7f1,stroke:#278267,color:#173e32;
+    classDef dec fill:#eaf3ff,stroke:#3478b8,color:#15344d;
+    class I,E1,E2,E3,E4,E5 enc;
+    class D1,D2,D3,D4,D5 dec;
+```
+
+| Part | Parameters | Notes |
+| --- | ---: | --- |
+| ResNet-18 encoder | 11.2 M | pretrained on ImageNet; first layer adapted from 3 to 11 channels by reusing the RGB weights |
+| U-Net decoder + head | 3.1 M | trained from scratch |
+| **Total** | **14.35 M** | about 60× smaller than CatVTON (≈900 M), which stays frozen |
+
+The encoder uses a learning rate of `1e-4` so its ImageNet features are not destroyed; the new decoder uses `3e-4`.
+
 ### Sleeve-aware supervision
 
 Training targets combine the current clothing region with arm regions needed by the target garment. Sleeve coverage is estimated from parsing and pose, and a garment-dependent dilation margin allows room around the clothing. The result is clipped to the initial mask and excludes protected pixels.
@@ -60,6 +110,19 @@ M* = (current_clothing ∪ dilate(U, garment_margin)) ∩ M0 ∩ complement(P)
 ```
 
 `garment_margin` ranges from 5 to 25 full-resolution pixels and is derived from garment aspect ratio using training-set percentiles. `P` combines protected SCHP-LIP head/lower-body labels with DensePose hand parts 3 and 4. SCHP-LIP label 10 is treated as jumpsuit clothing in the official loader.
+
+The same person gets a different target for different garments. That is what forces the network to read the garment inputs:
+
+![Target ingredients: current clothing, arm pixels, protected region, AutoMasker mask](assets/target_parts.png)
+
+*Ingredients for person `12360_00`: (1) current clothing `C_src`, always editable so the old top can be removed; (2) arm pixels; (3) protected region `P` (face, hair, hands, lower body); (4) AutoMasker `M0`.*
+
+![Target for a sleeveless garment: no arm pixels, mask covers the torso only](assets/target_sleeveless.png)
+![Target for a long-sleeve garment: whole visible arms included](assets/target_long.png)
+
+*Sleeveless garment → no arm pixels needed, target = 0.65 of `M0`. Long-sleeve garment → the visible arms are needed, target = 0.78 of `M0`. Sleeve length is measured once per garment by walking down the arm of the VITON-HD model photo (checks at 0.25, 0.5, 0.75 and 1.0 of shoulder→wrist) and stored in [`configs/garment_sleeves_official.json`](configs/garment_sleeves_official.json).*
+
+During training, 50% of samples pair the person with a **random garment** and rebuild the target for it. Without this, the network could score well by tracing the clothes the person already wears and ignoring the garment input.
 
 The final training objective is **binary cross-entropy + Dice loss**. Boundary and leakage terms are implemented and were evaluated in earlier ablations, but their weights are both zero in the final run.
 
@@ -273,6 +336,29 @@ python -m scripts.export_masks \
 | [`checkpoints/`](checkpoints/) | Saved run settings; binary weights are in Releases |
 | [`hpc_sharanga/`](hpc_sharanga/) · [`person2_cloud/`](person2_cloud/) | Original HPC and preprocessing/cloud deployment scripts |
 
+
+## Preliminary CatVTON check (4 pairs)
+
+The team ran CatVTON on four unpaired test pairs with AutoMasker's mask (**A**) and with BAM-Net's mask (**B**), and on one pair with BAM-Net's mask plus pose-guided sampling (**C**). Each output was scored with PNPE, the average percentage change in body-proportion ratios measured by DWPose (**lower = proportions better preserved**).
+
+![CatVTON pilot: person, garment, M0, BAM-Net mask, outputs A, B and C with PNPE](assets/catvton_pilot_a.png)
+![CatVTON pilot, fourth pair](assets/catvton_pilot_b.png)
+
+| Pair (person__garment) | New garment | PNPE A (M0) | PNPE B (BAM-Net) | PNPE C (B + PGS) |
+| --- | --- | ---: | ---: | ---: |
+| `02532_00__14096_00` | long sleeve | **2.04** | 4.10 | not run |
+| `03921_00__08015_00` | long sleeve | **2.06** | 3.10 | not run |
+| `05006_00__11001_00` | long sleeve | 3.23 | **2.28** | 3.53 |
+| `12419_00__01944_00` | short sleeve | 3.19 | 3.10 | not run |
+
+**This is a pilot and does not support a conclusion either way.**
+
+- With four pairs and a pair-to-pair spread of about one PNPE point, a real difference of this size cannot be separated from pose-estimation noise. Every value is between 2% and 4%, so all three settings kept proportions fairly close.
+- Three of the four garments are long-sleeved. For those, BAM-Net's target keeps the arms editable, so masks A and B differ mainly at the margins and neck. These are the pairs where the least difference is expected. The clearest difference between the masks is for sleeveless and short-sleeve garments.
+- Comparing C with B on one pair isolates pose-guided sampling, but one pair is not evidence.
+
+A meaningful comparison needs at least 30–50 pairs with fixed seeds, the same paste-back for A and B, reported as mean ± standard deviation of per-pair PNPE with a paired Wilcoxon test. Including sleeveless and short-sleeve garments matters, because those are where BAM-Net changes the mask most.
+
 ## Project status
 
 | Component | State |
@@ -281,12 +367,12 @@ python -m scripts.export_masks \
 | Mask evaluation, earlier loss ablations, and diagnostics | Complete |
 | Paired/unpaired test-mask export and integrity checks | Complete — 4,064 masks |
 | BAM-Net export timing and peak allocated GPU memory | Recorded |
-| CatVTON baseline vs BAM-Net mask experiments | Pending integration and inference |
+| CatVTON baseline vs BAM-Net mask experiments | Pilot only: 4 pairs (A, B) and 1 pair (C); full run pending |
 | Image paste-back and downstream image-quality evaluation | Pending |
 | ViTPose/SIPS pose-guided sampling, correction schedule, and ρ sweep | Pending; outside this completed component |
 | End-to-end runtime, PNPE, SSIM, LPIPS, FID, CLIP, and statistical comparison | Pending |
 
-Parsing, pose, and sleeve estimates can be wrong, and target-mask errors affect reported overlap scores. Broader claims about preserving body proportions require the downstream experiments above. The repository preserves completed evidence without presenting planned stages as measured results.
+Parsing, pose, and sleeve estimates can be wrong, and target-mask errors affect reported overlap scores. A known example: the sleeve check's first point is halfway down the upper arm, and many short sleeves end before it, so a sizeable share of the 3,421 garments stored as sleeveless (0.0) are actually short-sleeved. For those, the target omits a small upper-arm strip, partly covered by the dilation margin. An extra check point near the shoulder would fix this. Broader claims about preserving body proportions require the downstream experiments above. The repository preserves completed evidence without presenting planned stages as measured results.
 
 ## Acknowledgements
 

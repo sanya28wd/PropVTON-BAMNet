@@ -7,12 +7,12 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
 #SBATCH --time=01:00:00
-#SBATCH --output=/scratch/shivang/incidentdesk/bamnet-final-20261128-01/logs/export-%j.out
-#SBATCH --error=/scratch/shivang/incidentdesk/bamnet-final-20261128-01/logs/export-%j.err
+#SBATCH --output=/scratch/YOUR_USER/propvton/bamnet-final-20261128-01/logs/export-%j.out
+#SBATCH --error=/scratch/YOUR_USER/propvton/bamnet-final-20261128-01/logs/export-%j.err
 
 # Export BAM-Net test masks (bamnet_M) for CatVTON, using the final checkpoint.
 set -euo pipefail
-RUN=/scratch/shivang/incidentdesk/bamnet-final-20261128-01
+RUN=/scratch/YOUR_USER/propvton/bamnet-final-20261128-01
 PY="$RUN/env/bin/python"
 OUT=outputs/bamnet_export_20261129_01
 export PYTHONPATH="$RUN/code" PYTHONUNBUFFERED=1

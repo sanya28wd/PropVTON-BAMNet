@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TypedDict, cast
 
 
-PROJECT: str = "xenon-anvil-510717-u1"
+PROJECT: str = "YOUR_GCP_PROJECT_ID"
 ZONE: str = "us-central1-b"
 INSTANCE: str = "bamnet-vm"
 FLAGS: tuple[str, ...] = (f"--project={PROJECT}", f"--zone={ZONE}", "--quiet")

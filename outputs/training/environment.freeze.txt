@@ -1,6 +1,6 @@
 absl-py==2.5.1
 anyio==4.16.0
-bamnet-sharanga-final-20261128 @ file:///scratch/shivang/incidentdesk/bamnet-final-20261128-01/hpc
+bamnet-sharanga-final-20261128 @ file:///scratch/YOUR_USER/propvton/bamnet-final-20261128-01/hpc
 certifi==2026.11.20
 charset-normalizer==3.5.3
 cloudpickle==3.1.3
