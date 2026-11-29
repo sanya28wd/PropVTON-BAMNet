@@ -1,0 +1,58 @@
+name, memory.total [MiB]
+NVIDIA H100 80GB HBM3, 81559 MiB
+PyTorch 2.5.1+cu121 CUDA 12.1
+Device: cuda
+Train samples: 11147 | Val samples: 500
+Epoch 1 | train loss 1.1763 | val dice 0.8364 | iou 0.7265 | leak 0.7148 | area M/M0 0.813 | 0.4 min
+  -> new best model saved (val dice 0.8364 )
+Training finished. Best val dice: 0.8364
+Device: cuda
+Train samples: 11147 | Val samples: 500
+Epoch 1 | train loss 0.1992 | val dice 0.947 | iou 0.9059 | leak 0.0201 | area M/M0 0.69 | 10.8 min
+  -> new best model saved (val dice 0.947 )
+Epoch 2 | train loss 0.1388 | val dice 0.9493 | iou 0.91 | leak 0.0174 | area M/M0 0.701 | 8.7 min
+  -> new best model saved (val dice 0.9493 )
+Epoch 3 | train loss 0.1267 | val dice 0.9545 | iou 0.9196 | leak 0.0164 | area M/M0 0.701 | 3.6 min
+  -> new best model saved (val dice 0.9545 )
+Epoch 4 | train loss 0.1192 | val dice 0.958 | iou 0.9255 | leak 0.0173 | area M/M0 0.694 | 3.3 min
+  -> new best model saved (val dice 0.958 )
+Epoch 5 | train loss 0.1126 | val dice 0.9595 | iou 0.9285 | leak 0.0162 | area M/M0 0.699 | 3.3 min
+  -> new best model saved (val dice 0.9595 )
+Epoch 6 | train loss 0.1087 | val dice 0.9608 | iou 0.9308 | leak 0.016 | area M/M0 0.701 | 3.2 min
+  -> new best model saved (val dice 0.9608 )
+Epoch 7 | train loss 0.1033 | val dice 0.9587 | iou 0.9269 | leak 0.015 | area M/M0 0.693 | 3.3 min
+Epoch 8 | train loss 0.0966 | val dice 0.9603 | iou 0.9293 | leak 0.0154 | area M/M0 0.689 | 3.2 min
+Epoch 9 | train loss 0.0921 | val dice 0.9585 | iou 0.9273 | leak 0.0152 | area M/M0 0.691 | 3.2 min
+Epoch 10 | train loss 0.0867 | val dice 0.9623 | iou 0.9336 | leak 0.0152 | area M/M0 0.691 | 3.2 min
+  -> new best model saved (val dice 0.9623 )
+Epoch 11 | train loss 0.0823 | val dice 0.9629 | iou 0.9345 | leak 0.0155 | area M/M0 0.701 | 3.2 min
+  -> new best model saved (val dice 0.9629 )
+Epoch 12 | train loss 0.0792 | val dice 0.9645 | iou 0.9372 | leak 0.0149 | area M/M0 0.698 | 3.2 min
+  -> new best model saved (val dice 0.9645 )
+Epoch 13 | train loss 0.0765 | val dice 0.9635 | iou 0.9355 | leak 0.0154 | area M/M0 0.699 | 3.2 min
+Epoch 14 | train loss 0.0728 | val dice 0.9637 | iou 0.9361 | leak 0.0153 | area M/M0 0.699 | 3.2 min
+Epoch 15 | train loss 0.0709 | val dice 0.9638 | iou 0.9361 | leak 0.0151 | area M/M0 0.698 | 3.2 min
+Epoch 16 | train loss 0.0681 | val dice 0.9639 | iou 0.9362 | leak 0.0144 | area M/M0 0.696 | 3.2 min
+Epoch 17 | train loss 0.068 | val dice 0.9645 | iou 0.9373 | leak 0.0151 | area M/M0 0.696 | 3.2 min
+Epoch 18 | train loss 0.0659 | val dice 0.9642 | iou 0.9369 | leak 0.0145 | area M/M0 0.697 | 3.2 min
+Epoch 19 | train loss 0.0658 | val dice 0.9642 | iou 0.9368 | leak 0.0148 | area M/M0 0.697 | 3.3 min
+Epoch 20 | train loss 0.0645 | val dice 0.9644 | iou 0.9372 | leak 0.015 | area M/M0 0.698 | 3.2 min
+Training finished. Best val dice: 0.9645
+Loaded checkpoints/bamnet_hpc_final_20261128_01/best.pt (epoch 12 )
+
+Checks 1+2: M0 baseline vs BAM-Net (500 val images, own garment)
+  metric        M0 only    BAM-Net
+  dice         0.8113     0.9645
+  iou          0.6976     0.9372
+  boundary_f   0.1835     0.8664
+  leak         0.079      0.0149
+  area_ratio   1.0        0.6975
+
+Check 3: garment swap (100 val people)
+                  BAM-Net area   target area   (both as a fraction of M0)
+  sleeveless      0.697          0.678
+  long sleeve     0.775          0.79
+  mask grew for long sleeve in 80.0 % of people
+  Dice with a swapped garment: 0.9687
+Saved outputs/eval/bamnet_hpc_final_20261128_01/random_samples.png
+Saved outputs/eval/bamnet_hpc_final_20261128_01/garment_swap.png

@@ -1,0 +1,12 @@
+{
+  "run_name": "bamnet_r2_b0.0_l1.0",
+  "epochs": 20,
+  "batch_size": 8,
+  "lr": 0.0003,
+  "encoder_lr": 0.0001,
+  "lambda_boundary": 0.0,
+  "lambda_leak": 1.0,
+  "num_workers": 7,
+  "no_sleeve_aware": false,
+  "max_steps": 0
+}

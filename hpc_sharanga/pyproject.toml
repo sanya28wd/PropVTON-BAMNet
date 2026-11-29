@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bamnet-sharanga-final-20261128"
+version = "0.1.0"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+  "torch==2.5.1+cu121",
+  "torchvision==0.20.1+cu121",
+  "numpy==2.4.6",
+  "segmentation-models-pytorch==0.6.0",
+  "timm==1.0.31",
+  "huggingface-hub==0.36.0",
+  "safetensors==0.8.0",
+  "scipy==1.15.3",
+  "tensorboard==2.21.0",
+  "tqdm==4.70.1",
+]
+
+[tool.setuptools]
+packages = []

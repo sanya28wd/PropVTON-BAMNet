@@ -1,0 +1,138 @@
+{
+  "train/automasker_M0": {
+    "count": 11647,
+    "missing": 0,
+    "extra": 0,
+    "errors": [],
+    "all_zero": [],
+    "min": 0,
+    "max": 255
+  },
+  "train/densepose": {
+    "count": 11647,
+    "missing": 0,
+    "extra": 0,
+    "errors": [],
+    "all_zero": [],
+    "min": 0,
+    "max": 24
+  },
+  "train/schp/lip": {
+    "count": 11647,
+    "missing": 0,
+    "extra": 0,
+    "errors": [],
+    "all_zero": [],
+    "min": 0,
+    "max": 19
+  },
+  "train/schp/atr": {
+    "count": 11647,
+    "missing": 0,
+    "extra": 0,
+    "errors": [],
+    "all_zero": [],
+    "min": 0,
+    "max": 17
+  },
+  "test/automasker_M0": {
+    "count": 2032,
+    "missing": 0,
+    "extra": 0,
+    "errors": [],
+    "all_zero": [],
+    "min": 0,
+    "max": 255
+  },
+  "test/densepose": {
+    "count": 2032,
+    "missing": 0,
+    "extra": 0,
+    "errors": [],
+    "all_zero": [],
+    "min": 0,
+    "max": 24
+  },
+  "test/schp/lip": {
+    "count": 2032,
+    "missing": 0,
+    "extra": 0,
+    "errors": [],
+    "all_zero": [],
+    "min": 0,
+    "max": 19
+  },
+  "test/schp/atr": {
+    "count": 2032,
+    "missing": 0,
+    "extra": 0,
+    "errors": [],
+    "all_zero": [],
+    "min": 0,
+    "max": 17
+  },
+  "train/dwpose": {
+    "count": 11647,
+    "missing": 0,
+    "extra": 0,
+    "metadata_errors": [],
+    "shapes": {
+      "('body', '(17, 3)')": 11647,
+      "('left_hand', '(21, 3)')": 11647,
+      "('right_hand', '(21, 3)')": 11647
+    },
+    "detected": {
+      "true": 11647
+    },
+    "confidence_min": 0.37586361169815063,
+    "confidence_max": 12.508810043334961,
+    "confidence_gt_1": 675487,
+    "negative_confidence": 0,
+    "nonfinite_arrays": 0,
+    "files_with_outside_coordinates": 2806
+  },
+  "train/skeleton": {
+    "count": 11647,
+    "missing": 0,
+    "extra": 0,
+    "formats": {
+      "('(768, 1024)', 'RGB')": 11647
+    },
+    "errors": []
+  },
+  "test/dwpose": {
+    "count": 2032,
+    "missing": 0,
+    "extra": 0,
+    "metadata_errors": [],
+    "shapes": {
+      "('body', '(17, 3)')": 2032,
+      "('left_hand', '(21, 3)')": 2032,
+      "('right_hand', '(21, 3)')": 2032
+    },
+    "detected": {
+      "true": 2032
+    },
+    "confidence_min": 0.3826479911804199,
+    "confidence_max": 12.060711860656738,
+    "confidence_gt_1": 117637,
+    "negative_confidence": 0,
+    "nonfinite_arrays": 0,
+    "files_with_outside_coordinates": 519
+  },
+  "test/skeleton": {
+    "count": 2032,
+    "missing": 0,
+    "extra": 0,
+    "formats": {
+      "('(768, 1024)', 'RGB')": 2032
+    },
+    "errors": []
+  },
+  "local_split": {
+    "train": 11147,
+    "val": 500,
+    "overlap": 0,
+    "matches_official_train": true
+  }
+}

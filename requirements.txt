@@ -1,0 +1,17 @@
+# PropVTON / BAM-Net — core dependencies (Python 3.10+)
+# On a CUDA machine install torch/torchvision FIRST from the CUDA index (see SETUP.md),
+# then: pip install -r requirements.txt
+torch==2.15.0
+torchvision==0.29.2
+segmentation-models-pytorch==0.6.0
+timm==1.0.31
+opencv-python==5.1.0.95
+albumentations==2.0.8
+numpy==2.4.6
+pillow
+scipy
+matplotlib
+tqdm
+pyyaml
+tensorboard==2.21.0
+wandb==0.31.1
