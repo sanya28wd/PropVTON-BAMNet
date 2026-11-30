@@ -4,13 +4,13 @@
 
 BAM-Net refines the editable mask used by a virtual try-on pipeline. Given a person, their pose, and a target garment, it predicts which pixels can change while preserving protected body regions. The goal is to give a diffusion model enough space to replace clothing without unnecessarily repainting the person.
 
-**This repository contains the completed BAM-Net component of PropVTON:** training code, the final trained checkpoint, validation evidence, loss ablations, diagnostic images, and **4,064 masks ready for CatVTON integration**. CatVTON generation and pose-guided sampling are the next stages of the wider project.
+**This repository contains the completed BAM-Net component of PropVTON:** training code, the final trained checkpoint, validation evidence, loss ablations, diagnostic images, and **4,064 masks ready for CatVTON integration**. In a 433-pair CatVTON comparison, BAM-Net's masks lowered body-proportion change (PNPE 4.69 → 4.24, p = 0.004).
 
 | Validation Dice | Boundary F-score | Exported test masks | Model parameters |
 | :---: | :---: | :---: | :---: |
 | **0.9645** | **0.8664** | **4,064** | **14.35 million** |
 
-[In plain words](#in-plain-words) · [Results](#results-on-official-inputs) · [How it works](#how-it-works) · [CatVTON pilot](#preliminary-catvton-check-4-pairs) · [Setup](#setup) · [Checkpoints and downloads](#checkpoints-and-downloads) · [Reproduce](#reproduce-the-final-run) · [Project status](#project-status)
+[In plain words](#in-plain-words) · [Results](#results-on-official-inputs) · [How it works](#how-it-works) · [CatVTON results](#catvton-results-experiment-a-vs-b-433-test-pairs) · [Setup](#setup) · [Checkpoints and downloads](#checkpoints-and-downloads) · [Reproduce](#reproduce-the-final-run) · [Project status](#project-status)
 
 ## Why refine the mask?
 
@@ -337,27 +337,42 @@ python -m scripts.export_masks \
 | [`hpc_sharanga/`](hpc_sharanga/) · [`person2_cloud/`](person2_cloud/) | Original HPC and preprocessing/cloud deployment scripts |
 
 
-## Preliminary CatVTON check (4 pairs)
+## CatVTON results: Experiment A vs B (433 test pairs)
 
-The team ran CatVTON on four unpaired test pairs with AutoMasker's mask (**A**) and with BAM-Net's mask (**B**), and on one pair with BAM-Net's mask plus pose-guided sampling (**C**). Each output was scored with PNPE, the average percentage change in body-proportion ratios measured by DWPose (**lower = proportions better preserved**).
+Frozen CatVTON was run overnight on the BITS HPC (two A100 GPUs) on **433 unpaired VITON-HD test pairs**, once with AutoMasker's `M0` (**A**) and once with BAM-Net's mask (**B**).
+- **Identical settings for A and B:** `mix-48k-1024` attention, SD-1.5 inpainting base, bf16, 50 DDIM steps, guidance 2.5, seed 42, 1024×768.
+- **Same paste-back for both:** `output = M·generated + (1 − M)·person`.
+- **Scoring:** PNPE, the average % change in seven body-proportion ratios (DWPose keypoints), comparing each output with the original photo. **Lower = proportions better preserved.**
 
-![CatVTON pilot: person, garment, M0, BAM-Net mask, outputs A, B and C with PNPE](assets/catvton_pilot_a.png)
-![CatVTON pilot, fourth pair](assets/catvton_pilot_b.png)
+| | A: AutoMasker `M0` | B: BAM-Net mask |
+| --- | ---: | ---: |
+| Mean PNPE ± std | 4.69 ± 3.02 | **4.24 ± 2.35** |
+| Median PNPE | 3.88 | 3.90 |
+| Pairs with the lower PNPE | 192 | **241** |
 
-| Pair (person__garment) | New garment | PNPE A (M0) | PNPE B (BAM-Net) | PNPE C (B + PGS) |
-| --- | --- | ---: | ---: | ---: |
-| `02532_00__14096_00` | long sleeve | **2.04** | 4.10 | not run |
-| `03921_00__08015_00` | long sleeve | **2.06** | 3.10 | not run |
-| `05006_00__11001_00` | long sleeve | 3.23 | **2.28** | 3.53 |
-| `12419_00__01944_00` | short sleeve | 3.19 | 3.10 | not run |
+A paired Wilcoxon signed-rank test gives **p = 0.004** (two-sided). The gain is largest where BAM-Net changes the mask most:
 
-**This is a pilot and does not support a conclusion either way.**
+| New garment's sleeve label | Pairs | PNPE A | PNPE B | Wilcoxon p |
+| --- | ---: | ---: | ---: | ---: |
+| sleeveless | 87 | 5.26 | **4.38** | 0.022 |
+| short | 87 | 3.98 | **3.48** | 0.048 |
+| elbow | 85 | 4.67 | 4.22 | 0.20 |
+| three-quarter | 86 | 4.82 | 4.67 | 0.78 |
+| long | 88 | 4.70 | 4.44 | 0.47 |
 
-- With four pairs and a pair-to-pair spread of about one PNPE point, a real difference of this size cannot be separated from pose-estimation noise. Every value is between 2% and 4%, so all three settings kept proportions fairly close.
-- Three of the four garments are long-sleeved. For those, BAM-Net's target keeps the arms editable, so masks A and B differ mainly at the margins and neck. These are the pairs where the least difference is expected. The clearest difference between the masks is for sleeveless and short-sleeve garments.
-- Comparing C with B on one pair isolates pose-guided sampling, but one pair is not evidence.
+![CatVTON A vs B: person, garment, both masks, both outputs with PNPE](assets/catvton_ab_examples.png)
 
-A meaningful comparison needs at least 30–50 pairs with fixed seeds, the same paste-back for A and B, reported as mean ± standard deviation of per-pair PNPE with a paired Wilcoxon test. Including sleeveless and short-sleeve garments matters, because those are where BAM-Net changes the mask most.
+*Rows 1–2: with `M0`, CatVTON redraws the arms and shoulders and the pose drifts; with BAM-Net's mask they are kept. Row 3: the pose is kept, but the old black sleeves remain, because this T-shirt is labelled sleeveless and the mask leaves the arms out.*
+
+What this does and does not show:
+- **Proportions:** B reduces proportion change significantly. The medians are nearly equal, so the gain comes mainly from fewer large failures.
+- **Garment quality is not measured yet** (SSIM, LPIPS, FID, CLIP). Tight masks can leave parts of the old garment when the sleeve label is wrong.
+- **PNPE implementation:** this is our own version of the plan's definition ([`eval_pnpe.py`](outputs/catvton_ab_20261130/scripts/eval_pnpe.py)). On the team's pilot pair it gives A 3.01 / B 2.12, against the pilot's 3.23 / 2.28.
+- **Experiment C (pose-guided sampling) was not run.** The CatVTON package's AutoMasker import failed to compile on the cluster; it is now patched, but no GPU was free afterwards.
+
+Per-pair scores, the summary, the pair list and the scripts are in [`outputs/catvton_ab_20261130/`](outputs/catvton_ab_20261130/). All 866 output images are in the release asset `propvton-expAB-results-20261130.zip`.
+
+The team's earlier **4-pair pilot** (A lower on 2 pairs, B on 1, 1 tie; C on 1 pair) is kept in [`assets/catvton_pilot_a.png`](assets/catvton_pilot_a.png) and [`assets/catvton_pilot_b.png`](assets/catvton_pilot_b.png). Four pairs could not separate the two settings; the 433-pair run above replaces it.
 
 ## Project status
 
@@ -367,12 +382,14 @@ A meaningful comparison needs at least 30–50 pairs with fixed seeds, the same 
 | Mask evaluation, earlier loss ablations, and diagnostics | Complete |
 | Paired/unpaired test-mask export and integrity checks | Complete — 4,064 masks |
 | BAM-Net export timing and peak allocated GPU memory | Recorded |
-| CatVTON baseline vs BAM-Net mask experiments | Pilot only: 4 pairs (A, B) and 1 pair (C); full run pending |
-| Image paste-back and downstream image-quality evaluation | Pending |
+| CatVTON baseline vs BAM-Net mask experiments (A vs B) | Complete on 433 test pairs: PNPE 4.69 → 4.24, Wilcoxon p = 0.004 |
+| Image paste-back | Complete (same paste-back for A and B) |
+| Downstream image-quality evaluation (SSIM, LPIPS, FID, CLIP) | Pending |
 | ViTPose/SIPS pose-guided sampling, correction schedule, and ρ sweep | Pending; outside this completed component |
-| End-to-end runtime, PNPE, SSIM, LPIPS, FID, CLIP, and statistical comparison | Pending |
+| PNPE and paired statistical comparison for A vs B | Complete (433 pairs) |
+| Experiment C (pose-guided sampling) | Not run: pipeline patched for the cluster, GPU time pending |
 
-Parsing, pose, and sleeve estimates can be wrong, and target-mask errors affect reported overlap scores. A known example: the sleeve check's first point is halfway down the upper arm, and many short sleeves end before it, so a sizeable share of the 3,421 garments stored as sleeveless (0.0) are actually short-sleeved. For those, the target omits a small upper-arm strip, partly covered by the dilation margin. An extra check point near the shoulder would fix this. Broader claims about preserving body proportions require the downstream experiments above. The repository preserves completed evidence without presenting planned stages as measured results.
+Parsing, pose, and sleeve estimates can be wrong, and target-mask errors affect reported overlap scores. A known example: the sleeve check's first point is halfway down the upper arm, and many short sleeves end before it, so a sizeable share of the 3,421 garments stored as sleeveless (0.0) are actually short-sleeved. For those, the target omits a small upper-arm strip, partly covered by the dilation margin. An extra check point near the shoulder would fix this. Garment-quality metrics and Experiment C are still needed before broader claims. The repository preserves completed evidence without presenting planned stages as measured results.
 
 ## Acknowledgements
 

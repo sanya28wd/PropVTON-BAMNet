@@ -1,0 +1,51 @@
+{
+  "pairs": 433,
+  "pnpe_A_mean": 4.687195373370638,
+  "pnpe_A_std": 3.0198461784409782,
+  "pnpe_A_median": 3.875766748730919,
+  "pnpe_B_mean": 4.23742888032025,
+  "pnpe_B_std": 2.3454395389673137,
+  "pnpe_B_median": 3.89691424119596,
+  "mean_difference_B_minus_A": -0.4497664930503878,
+  "B_lower_count": 241,
+  "A_lower_count": 192,
+  "wilcoxon_two_sided_p": 0.003793678429221182,
+  "wilcoxon_one_sided_B_less_p": 0.001896839214610591,
+  "by_sleeve": {
+    "sleeveless": {
+      "pairs": 87,
+      "A_mean": 5.263928700381823,
+      "B_mean": 4.378326049129225,
+      "B_lower": 53,
+      "wilcoxon_p": 0.022284090997718352
+    },
+    "short": {
+      "pairs": 87,
+      "A_mean": 3.979795726410251,
+      "B_mean": 3.4849443541966996,
+      "B_lower": 53,
+      "wilcoxon_p": 0.047618383855547584
+    },
+    "elbow": {
+      "pairs": 85,
+      "A_mean": 4.67421938481928,
+      "B_mean": 4.219685230552899,
+      "B_lower": 45,
+      "wilcoxon_p": 0.19995995688808899
+    },
+    "three_quarter": {
+      "pairs": 86,
+      "A_mean": 4.821130028373503,
+      "B_mean": 4.667455314875303,
+      "B_lower": 43,
+      "wilcoxon_p": 0.774610987561523
+    },
+    "long": {
+      "pairs": 88,
+      "A_mean": 4.698019788509269,
+      "B_mean": 4.438952027420913,
+      "B_lower": 47,
+      "wilcoxon_p": 0.47163088713430645
+    }
+  }
+}
